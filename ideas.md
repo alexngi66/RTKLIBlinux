@@ -1,0 +1,135 @@
+# RTK Algorithm Improvement Ideas
+
+Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `src/lambda.c`, `src/rtklib.h`) for future discussion and implementation.
+
+---
+
+## 1. Constellation, Signal, and Satellite Quality Weighting
+
+**Current gap:**
+- `EFACT_GPS`, `EFACT_GAL`, `EFACT_QZS`, and `EFACT_CMP` are all `1.0` in `src/rtklib.h`. Only GLONASS/IRNSS (`1.5`) and SBAS (`3.0`) are downweighted.
+- `varerr()` in `src/rtkpos.c` only sees the frequency index `frq` (`eratio[frq]`), not the specific signal/observation code (`obs->code[frq]`).
+- Ephemeris/clock URA variance (`var[i]` from `satposs()`) is only used for binary exclusion in `satexclude()`, not in `varerr()`.
+- Outlier handling in `ddres()` is binary (`fabs(v[nv]) > maxinno * threshadj`), with no robust downweighting.
+- Reference satellite selection in `ddres()` only considers highest elevation (among non-slipping satellites), ignoring SNR, `Lstd`/`Pstd`, lock count, or rejection history.
+
+**Ideas:**
+- **Signal/constellation-specific noise factors:** Differentiate constellations and signal modulations (e.g., Galileo E1/E5a/E5b, GPS L1 C/A vs. L2C/L5, BeiDou-3 MEO vs. GEO/IGSO) in `varerr()` rather than a single flat `EFACT = 1.0`.
+- **Include ephemeris URA (`var[i]`) in `varerr()`:** Scale or include broadcast ephemeris uncertainty (weighted by baseline length if appropriate) instead of ignoring it after `satexclude()`.
+- **Robust adaptive weighting (M-estimation / IGG-III):** Smoothly inflate measurement variance `R` for satellites with elevated standardized residuals instead of binary accept/reject.
+- **Quality-aware DD reference satellite selection:** Rank candidate reference satellites by a composite score (elevation, rover/base SNR, lock count, `Lstd`/`Pstd`, absence of half-cycle/slip/rejection flags) rather than elevation alone.
+
+---
+
+## 2. Open-Sky vs. Obstructed Environment Detection & Adaptive Tuning
+
+**Current gap:**
+- No environment classification exists; all masks (`elmin`, `elmaskar`, `snrmask`), `eratio`, process noise (`prn`), `maxinno`, and AR/hold parameters are static.
+- `manage_amb_LAMBDA()` only adapts the AR ratio threshold by the number of ambiguity pairs (`nb` via `ar_poly_coeffs`) and uses reactive heuristics (`excsat`, `arfilter`).
+
+**Ideas:**
+- **Epoch-level sky/multipath state estimator:** Compute an environment score (e.g., open-sky, moderate/foliage, urban/obstructed) using observables such as:
+  - Mean and spread of C/N0 (SNR) across high-elevation satellites and fraction of low-SNR signals
+  - Code-minus-carrier (or geometry-free) multipath RMS / code innovation RMS
+  - Cycle-slip frequency and outlier rejection rate
+  - Satellite count / PDOP / geometry
+- **Adaptive algorithm tuning based on environment score:**
+  - **Open sky:** Tighter phase/code weighting, normal `eratio`, standard `minfix`, allow `ARMODE_FIXHOLD`.
+  - **Obstructed / high multipath:** Inflate code variance (higher effective `eratio`), raise `elmaskar` / SNR thresholds for AR, tighten `thresar` or require higher `minfix`, and suppress or relax `holdamb()` (`varholdamb`) to avoid locking in false fixes.
+  - **Dynamics / process noise:** Adjust `prn[3..4]` or fallback behavior when phase lock is unstable.
+
+---
+
+## 3. Multi-Subset Solution Cross-Validation (Solution Separation)
+
+**Current gap:**
+- `relpos()` computes a single EKF update over all satellites and `resamb_LAMBDA()` only compares the best vs. second-best integer candidate (`s[1]/s[0]`) on the same satellite set.
+- `valpos()` logs large post-fit residuals (`> 4σ`) but always returns `1` (no rejection or cross-check).
+- No independent subset solutions are compared to verify consistency within their error bounds.
+
+**Ideas:**
+- **Disjoint or split-constellation cross-check:** Compute two (or more) solutions from different satellite subsets—for example:
+  - Split by constellation (e.g., GPS+QZSS vs. GAL+BDS, or two balanced interleaved subsets by azimuth/elevation)
+  - Or leave-one-out / leave-constellation-out subsets when a primary fix is suspect (low AR ratio, large `valpos` residuals, or obstructed environment)
+- **Consistency test:** Compare the 3D position difference `||x_A - x_B||` against the combined covariance `Q_A + Q_B` (Mahalanobis distance / chi-square or scaled margin of error).
+  - If consistent: increases confidence in the fix (and could allow fixing or holding sooner).
+  - If inconsistent: flag/demote the fix to float (preventing false fixes and bad `holdamb()` feedback) and identify which subset/satellite is causing the discrepancy (FDE / partial AR).
+- **Performance considerations:** Since `relpos()` already builds `y`, `H`, `v`, `R`, subset checks can be done efficiently on the already-computed DD linearized system or triggered selectively (e.g., on first fix, after re-convergence, when AR ratio is borderline, or in obstructed environments).
+
+---
+
+## 4. Galileo HAS (High Accuracy Service) Integration
+
+**Current gap:**
+- No Galileo HAS (E6-B C/NAV) decoder or SSR correction support for HAS exists in `src/`.
+- Unlike SBAS (`EPHOPT_SBAS`, `IONOOPT_SBAS`), there is no HAS orbit/clock/code-bias/phase-bias path for SPP, RTK, or PPP.
+
+**Ideas:**
+- **HAS C/NAV decoding & SSR mapping:** Decode Galileo E6-B C/NAV pages (or ingest HAS corrections via RTCM/SSR or receiver raw messages) into `nav->ssr[]` (orbit, clock, code/phase biases).
+- **Improved SPP / initialization (`pntpos`):** Apply HAS orbit, clock, and code bias corrections to tighten the initial rover/base position estimate and reduce `posvar` earlier for faster AR gating.
+- **Long-baseline RTK & outage fallback:**
+  - On medium/long baselines, accurate HAS orbits reduce residual orbital errors in `ddres()`.
+  - During base-station data outages (`nr == 0` or `age > maxtdiff`), fall back smoothly to HAS-aided PPP (`ppp.c`) instead of dropping to standalone SPP.
+
+---
+
+## 5. Long-Baseline Performance Tweaks
+
+**Current gap:**
+- `IONOOPT_EST` attempts direct L1/L2/L5 fixing in `resamb_LAMBDA()`, while `IONOOPT_IFLC` is float-only (no integer AR).
+- `udion()` uses `cos(el)` for process noise, a pure random walk, and no external a priori iono constraint.
+- `udtrop()` initializes rover and base ZWD independently with no baseline-dependent relative constraint.
+- `varerr()` ignores broadcast ephemeris URA (`var[i]`).
+- `ddidx()` / `manage_amb_LAMBDA()` do not prioritize high-elevation/low-iono satellites for partial AR.
+
+**Ideas:**
+- **Cascaded Widelane / Narrowlane (WL/NL) AR:** Resolve Widelane (~86 cm) ambiguities first (or via Melbourne–Wübbena), then use them to constrain Narrowlane / L1+L2 or ionosphere-free fixing.
+- **Improved ionospheric modeling (`udion`, `ddres`):**
+  - Use `ionmapf()` consistently for process noise instead of `cos(el)`.
+  - Add a soft a priori iono constraint (from IONEX, Klobuchar/NeQuick, or SBAS/HAS) to speed up convergence for newly acquired satellites.
+  - Model iono with a damped Gauss–Markov process rather than an unbounded random walk.
+- **Relative tropospheric constraint (`udtrop`):** On medium baselines (10–50 km), correlate rover and base ZWD (or estimate differential `ΔZWD`) to avoid rank-deficiency and speed up convergence.
+- **Baseline-scaled ephemeris URA in `varerr()`:** Incorporate `var[i]` scaled by `(bl / R_orbit)^2` (or use SSR/HAS/precise orbits when available).
+- **Elevation/iono-aware Partial AR:** Prioritize high-elevation, high-SNR satellites and drop low-elevation/high-iono-variance ambiguities first instead of round-robin `excsat`.
+
+---
+
+## 6. Receiver Quality Control (QC) & Benchmarking Toolkit
+
+**Current gap:**
+- No built-in TEQC/Anubis-style raw observable quality control exists in RTKLIB (code multipath `MP`, cycle-slip and `LLI_HALFC` rates, C/N0-vs-elevation curves, tracking completeness, clock jumps, or empirical vs. reported `Pstd`/`Lstd` calibration).
+- `PMODE_FIXED` (`src/rtklib.h`) runs the full ambiguity EKF rather than providing a direct zero-baseline diagnostic mode to measure raw double-difference code/phase noise floors and cross-receiver inter-system/inter-frequency biases (DISB/IFB).
+- `$SAT` in `rtkoutstat()` (`src/rtkpos.c`) omits exact RINEX signal code (`obs->code[j]`), `Pstd`/`Lstd`, separate `LLI_HALFC` status, receiver RF/jamming telemetry (`UBX-MON-RF`, Unicore `HWSTATUSB`), and AR integrity diagnostics.
+- No built-in converter exports onboard receiver PVT logs (`UBX-NAV-PVT`, Unicore `BESTNAVB`/`PPPNAVB`) into `.pos` format for direct 2×2 comparisons (vendor internal engine vs. RTKLIB).
+- `util/ppc-dataset/score_ppc_sol.py` has hardcoded Windows paths, evaluates only a single 50 cm threshold, and does not measure `Q=1` false-fix rates, TTFF/re-fix latency, or fixed-baseline rigid-bar truth.
+- Build/driver parity limits (`MAXPRNCMP=50`, `NFREQ=3`, `NEXOBS=0` in `src/rtklib.h` *[updated to `MAXPRNCMP=63`, `NFREQ=6`, `NEXOBS=3` for u-blox/CLI in Phase 1]*, plus `src/rcv/unicore.c` gaps such as commented-out `LLI_HALFC`, `checkpri()` drops on E6B/B1C/B2b, F/NAV shadowing I/NAV, and unmapped `ID_BD3EPH`) hinder fair quad-band receiver evaluation.
+
+**Ideas:**
+- **Built-in Raw Observable QC (`src/obs_qc.c` + `rnx2qc` or `convbin -qc`):**
+  - Run directly on raw binary logs (`.ubx`, `.uni`, `.sbf`) or RINEX to preserve receiver flags (`LLI_HALFC`, `Pstd`, `Lstd`, `lockt`).
+  - Compute per-constellation, per-signal code multipath RMS (`MP1`/`MP2`/`MP5`/`MP6`) binned by 5° elevation and C/N0, multi-detector cycle-slip rates (receiver LLI vs. geometry-free, Melbourne–Wübbena, and Doppler residuals), sky-visibility completeness against broadcast ephemerides, clock-jump/gap statistics, and a `Pstd`/`Lstd` calibration check; export machine-readable JSON/CSV summaries.
+- **Zero-Baseline & Cross-Receiver Diagnostic Mode (`src/rtkpos.c`, `rnx2rtkp`):**
+  - Add a `zero-base` diagnostic mode (fixing baseline `[0, 0, 0]`) for shared-antenna RF-splitter tests that outputs raw double-difference code residuals (mean = DISB/IFB, std = code noise floor) and fractional double-difference / triple-difference carrier-phase noise per band to calibrate `err[]` and `-RCVSTDS`.
+- **Extended Telemetry (`$OBS`, `$RF`, `$AR` at `outstat >= 3`):**
+  - Keep `$SAT` backward-compatible while adding optional records for exact signal code, `Pstd`/`Lstd`, `LLI_HALFC`, `lockt`, normalized RF/jamming health, and AR validation stats (ratio, subset separation, fixed-vs-float chi-square).
+- **Unified Benchmark & False-Fix Scoring Suite (`util/bench/`):**
+  - Replace hardcoded scripts with a CLI scorer supporting static truth, kinematic reference CSV/POS, and dual-receiver rigid-bar baseline length (`||r_1 - r_2|| = L_0`), plus onboard-PVT-to-`.pos` converters (`UBX-NAV-PVT`, `BESTNAVB`/`PPPNAVB`) for 2×2 evaluation (onboard engine vs. RTKLIB).
+  - Score Fix %, False-Fix % (at 5 cm, 10 cm, 50 cm), TTFF / post-outage re-fix distributions, and 3D/ENU error CDFs (50%/95%/99%), merging `obs_qc` metrics into side-by-side HTML/Markdown comparison reports.
+- **Driver Parity & Multi-Receiver Readiness (`src/rtklib.h`, `src/rcv/ublox.c`, `src/rcv/unicore.c`):**
+  - *[Done for core/u-blox in Phase 1; Unicore still pending]* Restore `MAXPRNCMP = 63`, support `NFREQ = 6`, fix `unicore.c` half-cycle/`checkpri`/`decode_galephb`/`ID_BD3EPH` gaps, and validate `Pstd`/`Lstd` scaling across drivers. Useful immediately for ZED-X20P tuning and public multi-receiver datasets (e.g., PPC-Dataset, UrbanNav), and ready for future hardware comparisons (e.g., Unicore UM980 on a shared-antenna RF splitter).
+
+---
+
+## 7. L5-Only Acquisition & Positioning (`L5 / E5a / B2a` at 1176.45 MHz)
+
+**Current gap:**
+- Single-frequency SPP (`src/pntpos.c`), RTK (`src/rtkpos.c`), and PPP (`src/ppp.c`) now support dynamic primary-band selection (`sel_primary_freq()` added in Phase 1, removing hardcoded `slot 0` assumptions), though explicit `L5-only` user mode selection (`L5`/`E5a`/`B2a`) still needs a dedicated runtime frequency option.
+- *[Done in Phase 1 for ZED-X20P]* Broadcast navigation decoding on the L5 band (`GPS L5 CNAV`, `Galileo E5a F/NAV`, and `BDS-3 B2a B-CNAV2`) is now implemented in `src/rcvraw.c` and `src/rcv/ublox.c`.
+- Single-frequency broadcast ionospheric scaling and group-delay (`TGD`/`ISC`/`BGD`) handling in `src/pntpos.c` are geared toward L1-band operation rather than `1176.45 MHz` (`(f_L1 / f_L5)^2` ionospheric scaling and L5/E5a/B2a-specific code biases).
+
+**Ideas:**
+- **Self-contained L5-band navigation acquisition:** Decode `GPS L5 CNAV`, `Galileo E5a F/NAV`, and `BDS-3 B2a B-CNAV2` subframes so a receiver operating purely on `1176.45 MHz` can acquire orbits, clocks, and L5-band group delays (`ISC_L5I5`/`ISC_L5Q5`, `BGD_E1E5a`, `TGD_B2ap`/`ISC_B2ad`) without needing any L1-band signal.
+- **L5-only SPP & single-frequency RTK mode:** Build on canonical `NFREQ = 6` dynamic band selection (no hardcoded `slot 0`) and add an `L5-only` runtime frequency option so `pntpos` and `rtkpos` can run purely on `slot 2` (`GPS L5` + `Galileo E5a` + `BDS-3 B2a`) with proper `1176.45 MHz` ionospheric scaling, group-delay/SSR bias application, and the wider `25.5 cm` carrier wavelength.
+- **L1-band jamming/interference fallback:** Automatically fall back to L5/E5a/B2a-only positioning if RF monitoring (`UBX-MON-RF`) or residual checks indicate severe interference in the `1575 MHz` L1 band.
+- **Urban multipath & common-frequency inter-system DD:** Because `GPS L5`, `Galileo E5a`, and `BDS-3 B2a` share `1176.45 MHz` with a 10.23 Mcps wideband code (stronger multipath rejection than `L1 C/A`), evaluate L5-only performance in urban/near-wall scenarios and explore tight inter-system double-differencing across all three constellations (while accounting for GPS L5 satellite availability and health/pre-operational flags in Europe).
+

@@ -210,7 +210,15 @@ const prcopt_t prcopt_default={ /* defaults processing options */
     1,1,1,1,0,                  /* armaxiter,estion,esttrop,dynamics,tidecorr */
     1,0,0,0,0,                  /* niter,codesmooth,intpref,sbascorr,sbassatsel */
     0,0,                        /* rovpos,refpos */
-    {300.0,300.0,300.0,300.0},  /* eratio[] */
+#if NFREQ >= 6
+    {300.0,300.0,300.0,300.0,300.0,300.0},  /* eratio[] */
+#elif NFREQ == 5
+    {300.0,300.0,300.0,300.0,300.0},        /* eratio[] */
+#elif NFREQ == 4
+    {300.0,300.0,300.0,300.0},              /* eratio[] */
+#else
+    {300.0,300.0,300.0},                    /* eratio[] */
+#endif
     {100.0,0.003,0.003,0.0,1.0,52.0,0.0,0.0}, /* err[-,base,el,bl,dop,snr_max,snr,rcverr] */
     {30.0,0.03,0.3},            /* std[] */
     {1E-4,1E-3,1E-4,1E-1,1E-2,0.0}, /* prn[] */
@@ -3779,6 +3787,66 @@ extern int seliflc(int optnf,int sys)
 {
     /* use L1/L5 for GPS,GAL,BDS if L5 is enabled */
     return((optnf==2||sys==SYS_GLO)?1:2);
+}
+/* select primary populated frequency index for an observation ---------------*/
+extern int sel_primary_freq(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt)
+{
+    static const int ord_def[MAXFREQ]={0,1,2,3,4,5};
+    static const int ord_cmp[MAXFREQ]={0,4,2,3,1,5}; /* B1I, B1C, B2a, B3I, B2I/B2b, B2ab */
+    int nf=opt?(opt->nf<NFREQ?opt->nf:NFREQ):NFREQ;
+    int sys=satsys(obs->sat,NULL);
+    const int *ord=(sys==SYS_CMP)?ord_cmp:ord_def;
+    int k,f;
+
+    for (k=0;k<MAXFREQ;k++) {
+        f=ord[k];
+        if (f>=nf) continue;
+        if (obs->P[f]==0.0&&obs->L[f]==0.0) continue;
+        if (sat2freq(obs->sat,obs->code[f],nav)>0.0) return f;
+    }
+    return -1;
+}
+/* select ionosphere-free frequency pair (f1, f2) from available obs --------*/
+extern int sel_iflc_pair(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt,
+                         int *f1, int *f2)
+{
+    static const int ord_gps3[MAXFREQ]={2,1,3,4,5,0};
+    static const int ord_gps2[MAXFREQ]={1,2,3,4,5,0};
+    static const int ord_gal [MAXFREQ]={2,1,3,0,4,5}; /* E5a, E5b, E6 */
+    static const int ord_b1c [MAXFREQ]={2,3,1,0,5,4}; /* B2a, B3I, B2I/B2b */
+    static const int ord_glo [MAXFREQ]={1,2,0,3,4,5};
+    int nf=opt?(opt->nf<NFREQ?opt->nf:NFREQ):NFREQ;
+    int i1=sel_primary_freq(obs,nav,opt),sys=satsys(obs->sat,NULL);
+    const int *ord;
+    double freq1,freq2;
+    int k,i2,need_pl;
+
+    if (i1<0) return 0;
+    freq1=sat2freq(obs->sat,obs->code[i1],nav);
+    if (freq1<=0.0) return 0;
+
+    if      (sys==SYS_GAL) ord=ord_gal;
+    else if (sys==SYS_GLO) ord=ord_glo;
+    else if (sys==SYS_CMP) ord=(i1==4)?ord_b1c:(nf>=3?ord_gps3:ord_gps2);
+    else                   ord=(nf>=3)?ord_gps3:ord_gps2;
+
+    need_pl=(obs->P[i1]!=0.0&&obs->L[i1]!=0.0);
+    for (int pass=0;pass<2;pass++) {
+        for (k=0;k<MAXFREQ;k++) {
+            i2=ord[k];
+            if (i2>=nf||i2==i1) continue;
+            if (pass==0&&need_pl) {
+                if (obs->P[i2]==0.0||obs->L[i2]==0.0) continue;
+            }
+            else if (obs->P[i2]==0.0&&obs->L[i2]==0.0) continue;
+            freq2=sat2freq(obs->sat,obs->code[i2],nav);
+            if (freq2<=0.0||fabs(freq1-freq2)<=1E7) continue;
+            if (f1) *f1=i1;
+            if (f2) *f2=i2;
+            return 1;
+        }
+    }
+    return 0;
 }
 /* troposphere model -----------------------------------------------------------
 * compute tropospheric delay by standard atmosphere and saastamoinen model

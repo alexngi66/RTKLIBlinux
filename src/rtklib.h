@@ -157,7 +157,7 @@ extern "C" {
 #define TSYS_IRN    6                   /* time system: IRNSS time */
 
 #ifndef NFREQ
-#define NFREQ       3                   /* number of carrier frequencies */
+#define NFREQ       6                   /* number of carrier frequencies */
 #endif
 #define NFREQGLO    2                   /* number of carrier frequencies of GLONASS */
 
@@ -209,7 +209,7 @@ extern "C" {
 #endif
 #ifdef ENACMP
 #define MINPRNCMP   1                   /* min satellite sat number of BeiDou */
-#define MAXPRNCMP   50                  /* max satellite sat number of BeiDou */
+#define MAXPRNCMP   63                  /* max satellite sat number of BeiDou */
 #define NSATCMP     (MAXPRNCMP-MINPRNCMP+1) /* number of BeiDou satellites */
 #define NSYSCMP     1
 #else
@@ -1245,6 +1245,50 @@ typedef struct {        /* RTK control/result type */
     obsd_t intpres_obsb[MAXOBS]; /* Time interpolation of residuals, previous base observations */
 } rtk_t;
 
+typedef struct {        /* Galileo E6-B C/NAV HAS page */
+    gtime_t time;       /* receive time */
+    int sat;            /* satellite number */
+    uint8_t valid;      /* 1: CRC-24Q valid */
+    uint8_t status;     /* HAS status (2b) */
+    uint8_t mt;         /* message type (2b) */
+    uint8_t mid;        /* message ID (5b) */
+    uint8_t ms;         /* message size (5b) */
+    uint8_t pid;        /* page ID (8b) */
+    uint8_t page[53];   /* 424-bit HAS page body */
+} gal_has_page_t;
+
+typedef struct {        /* Galileo E1-B I/NAV word + OSNMA payload */
+    gtime_t time;       /* receive time */
+    int sat;            /* satellite number */
+    uint8_t valid;      /* 1: CRC-24Q valid */
+    uint8_t wtype;      /* 6-bit I/NAV word type (0..63) */
+    uint8_t word[16];   /* 128-bit I/NAV word (112 even + 16 odd) */
+    uint8_t osnma[5];   /* 40-bit OSNMA field (8b HKROOT + 32b MACK) */
+} gal_inav_osnma_t;
+
+typedef struct {        /* UBX-MON-RF summary (up to 4 RF blocks) */
+    gtime_t time;
+    uint8_t nblocks;
+    uint8_t jam_state[4];
+    uint8_t ant_status[4];
+    uint8_t ant_power[4];
+    uint8_t jam_ind[4];
+    uint16_t noise[4];
+    uint16_t agc[4];
+} rcv_rf_mon_t;
+
+typedef struct {        /* UBX-RXM-COR correction status summary */
+    gtime_t time;
+    uint8_t version;
+    uint8_t ebno;
+    uint8_t proto;      /* 1:RTCM3, 2:SPARTN, 5:Galileo HAS, etc. */
+    uint8_t err_status;
+    uint8_t msg_used;
+    uint16_t cor_id;
+    uint8_t msg_type;
+    uint32_t count;
+} rcv_cor_stat_t;
+
 typedef struct {        /* receiver raw data control type */
     gtime_t time;       /* message time */
     gtime_t tobs[MAXSAT][NFREQ+NEXOBS]; /* observation data time */
@@ -1256,7 +1300,7 @@ typedef struct {        /* receiver raw data control type */
     int ephset;         /* update set of ephemeris (0-1) */
     sbsmsg_t sbsmsg;    /* SBAS message */
     char msgtype[256];  /* last message type */
-    uint8_t subfrm[MAXSAT][380]; /* subframe buffer */
+    uint8_t subfrm[MAXSAT][640]; /* subframe buffer */
     double lockt[MAXSAT][NFREQ+NEXOBS]; /* lock time (s) */
     unsigned char lockflag[MAXSAT][NFREQ+NEXOBS]; /* used for carrying forward cycle slip */
     double prCA[MAXSAT],dpCA[MAXSAT]; /* L1/CA pseudorange/doppler for javad */
@@ -1274,6 +1318,12 @@ typedef struct {        /* receiver raw data control type */
     int format;         /* receiver stream format */
     int rcvtype;        /* receiver type within format */
     void *rcv_data;     /* receiver dependent data */
+    gal_has_page_t gal_has;       /* latest verified Galileo E6-B HAS page */
+    uint32_t has_page_cnt;        /* total CRC-valid E6-B HAS pages */
+    gal_inav_osnma_t gal_osnma;   /* latest verified Galileo E1-B I/NAV + OSNMA */
+    uint32_t osnma_frame_cnt;     /* total CRC-valid E1-B I/NAV frames */
+    rcv_rf_mon_t rf_mon;          /* latest RF monitor telemetry */
+    rcv_cor_stat_t cor_stat;      /* latest correction status telemetry */
 } raw_t;
 
 typedef struct {        /* stream type */
@@ -1594,6 +1644,9 @@ EXPORT int ionvtec(gtime_t time, const nav_t *nav, const double *pos,
 EXPORT int tropcorr(gtime_t time, const nav_t *nav, const double *pos,
                     const double *azel, int tropopt, double *trp, double *var);
 EXPORT int seliflc(int optnf, int sys);
+EXPORT int sel_primary_freq(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt);
+EXPORT int sel_iflc_pair(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt,
+                         int *f1, int *f2);
 
 /* antenna models ------------------------------------------------------------*/
 EXPORT int  readpcv(const char *file, pcvs_t *pcvs);
@@ -1706,6 +1759,13 @@ EXPORT int decode_gal_fnav(const uint8_t *buff, eph_t *eph, double *ion,
                            double *utc);
 EXPORT int decode_irn_nav(const uint8_t *buff, eph_t *eph, double *ion,
                           double *utc);
+EXPORT int decode_bds_bcnav1(const uint8_t *sf1, const uint8_t *sf2,
+                             const uint8_t *sf3, int prn, gtime_t time,
+                             eph_t *eph);
+EXPORT int decode_bds_bcnav2(const uint8_t *buff, int prn, gtime_t time,
+                             eph_t *eph);
+EXPORT int decode_gps_cnav(const uint8_t *buff, int sat, gtime_t time,
+                           eph_t *eph, double *ion, double *utc);
 
 EXPORT int init_raw   (raw_t *raw, int format);
 EXPORT void free_raw  (raw_t *raw);

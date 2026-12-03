@@ -17,6 +17,9 @@ CUIs:
 1) Build executables with app/consapp/rtklib_consapp.groupproj project file 
 2) Install executables to ../RTKLIB/bin by runnning app/consapp/install_consapp.bat
 
+These libraries are needed:
+sudo apt install qt6-base-dev qt6-base-dev-tools qt6-serialport-dev qt6-svg-dev linguist-qt6
+When SVG is missing, the icons will be missing.
 
 
 WINDOWS/LINUX CLI & GUI (except for Embarcadero GUI) using CMake
@@ -41,6 +44,10 @@ Qt5/6 modules required for GUI:
  > make
 4) run tests
  > make test
+5) build deb
+ > cpack -G DEB
+6) install deb package
+ > sudo dpkg -i rtklib-2.5.0-EXLINUX-Linux.deb
 
 LINUX: To build and install code (DEPRECATED)
 
@@ -48,11 +55,12 @@ CUIs:
 1) cd app/consapp/<appName>/gcc
 2) make
 
-GUIs (Qt based):
-1) cd app/qtapp
-2) qmake
-3) make
-4) ./install_qtapp
+GUIs (Qt based): (QTcreator community edition use and selected 6.4.2 tool chain)
+1) Make sure path for qmake is in the path with .bashrc export PATH="/path/Tools/version/gcc_64/bin:$PATH"
+2) cd app/qtapp
+3) qmake qtapp.pro # creates makefile
+4) make
+5) ./install_qtapp
 
 Windows binaries can be found on the release page.
 Pre-complied linux packages are available at https://build.opensuse.org/package/show/home:ReimannJens/rtklib-qt.
@@ -83,3 +91,8 @@ For more information on running the benchmarks, see https://rtklibexplorer.wordp
 For more typical, post-processed, less severe RTK conditions, the f9p_ppk.conf config file in the same folder is recommended.
 
 The CRX2RNX utility needs to be available in the search path for the decompression of CRX compressed RINEX files. For Linux the 'CRX2RNX' command needs to be renamed to 'crx2rnx'. This utility is available at https://terras.gsi.go.jp/ja/crx2rnx.html.
+
+ALL-BAND MULTI-GNSS & u-blox ZED-X20P SUPPORT (Phase 1):
+- Canonical 6-band frequency architecture (NFREQ=6, MAXPRNCMP=63, pos1-frequency=all, plus L7/L8 SNR masks and stats-eratio7/8) preserving simultaneous legacy and modern bands (e.g., BeiDou B1I and B1C) without slot collision.
+- Observation-driven band selection (sel_primary_freq(), sel_iflc_pair(), and per-signal BDS group delays) across pntpos, rtkpos, and ppp for BeiDou-3 B1C-only (B1C/B2a/B3I), Galileo E1/E5a/E6 (without E5b), GPS L1/L2C/L5/L1C, and GLONASS G1/G2.
+- u-blox ZED-X20P UBX-RXM-SFRBX decoders for BDS-3 B-CNAV1 (B1C) & B-CNAV2 (B2a) with Adot/ndot orbit propagation and merged tgd[0..5], Galileo E6-B C/NAV HAS pages (CRC-24Q), full Galileo E1-B I/NAV words + 40-bit OSNMA hook, and GPS/QZSS CNAV (MT30/MT33); scoped BDS GEO +0.5-cycle shift to legacy B1I/B2I only; and read-only UBX-MON-RF / UBX-RXM-COR telemetry.

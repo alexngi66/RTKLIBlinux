@@ -240,7 +240,10 @@ extern void eph2pos(gtime_t time, const eph_t *eph, double *rs, double *dts,
         case SYS_CMP: mu=MU_CMP; omge=OMGE_CMP; break;
         default:      mu=MU_GPS; omge=OMGE;     break;
     }
-    M=eph->M0+(sqrt(mu/(eph->A*eph->A*eph->A))+eph->deln)*tk;
+    double n0=sqrt(mu/(eph->A*eph->A*eph->A));
+    double A_t=eph->A+eph->Adot*tk;
+    if (A_t<=0.0) A_t=eph->A;
+    M=eph->M0+(n0+eph->deln+0.5*eph->ndot*tk)*tk;
 
     for (n=0,E=M,Ek=0.0;fabs(E-Ek)>RTOL_KEPLER&&n<MAX_ITER_KEPLER;n++) {
         Ek=E; E-=(E-eph->e*sin(E)-M)/(1.0-eph->e*cos(E));
@@ -253,7 +256,7 @@ extern void eph2pos(gtime_t time, const eph_t *eph, double *rs, double *dts,
     trace(4,"kepler: sat=%2d e=%8.5f n=%2d del=%10.3e\n",eph->sat,eph->e,n,E-Ek);
 
     u=atan2(sqrt(1.0-eph->e*eph->e)*sinE,cosE-eph->e)+eph->omg;
-    r=eph->A*(1.0-eph->e*cosE);
+    r=A_t*(1.0-eph->e*cosE);
     i=eph->i0+eph->idot*tk;
     sin2u=sin(2.0*u); cos2u=cos(2.0*u);
     u+=eph->cus*sin2u+eph->cuc*cos2u;

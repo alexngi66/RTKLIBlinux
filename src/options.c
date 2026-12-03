@@ -43,7 +43,7 @@ static char snrmask_[NFREQ][1024];
 /* system options table ------------------------------------------------------*/
 #define SWTOPT  "0:off,1:on"
 #define MODOPT  "0:single,1:dgps,2:kinematic,3:static,4:static-start,5:movingbase,6:fixed,7:ppp-kine,8:ppp-static,9:ppp-fixed"
-#define FRQOPT  "1:l1,2:l1+l2,3:l1+l2+l5,4:l1+l2+l5+l6"
+#define FRQOPT  "1:l1,2:l1+l2,3:l1+l2+l5,4:l1+l2+l5+l6,5:l1+l2+l5+l6+b1c,6:all"
 #define TYPOPT  "0:forward,1:backward,2:combined,3:combined-nophasereset"
 #define IONOPT  "0:off,1:brdc,2:sbas,3:dual-freq,4:est-stec,5:ionex-tec,6:qzs-brdc"
 #define TRPOPT  "0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad"
@@ -75,6 +75,12 @@ EXPORT opt_t sysopts[]={
     {"pos1-snrmask_L2", 2,  (void *)snrmask_[1],         ""     },
     {"pos1-snrmask_L5", 2,  (void *)snrmask_[2],         ""     },
     {"pos1-snrmask_L6", 2,  (void *)snrmask_[3],         ""     },
+#if NFREQ >= 5
+    {"pos1-snrmask_L7", 2,  (void *)snrmask_[4],         ""     },
+#endif
+#if NFREQ >= 6
+    {"pos1-snrmask_L8", 2,  (void *)snrmask_[5],         ""     },
+#endif
     {"pos1-dynamics",   3,  (void *)&prcopt_.dynamics,   SWTOPT },
     {"pos1-tidecorr",   3,  (void *)&prcopt_.tidecorr,   TIDEOPT},
     {"pos1-ionoopt",    3,  (void *)&prcopt_.ionoopt,    IONOPT },
@@ -143,6 +149,12 @@ EXPORT opt_t sysopts[]={
     {"stats-eratio2",   1,  (void *)&prcopt_.eratio[1],  ""     },
     {"stats-eratio5",   1,  (void *)&prcopt_.eratio[2],  ""     },
     {"stats-eratio6",   1,  (void *)&prcopt_.eratio[3],  ""     },
+#if NFREQ >= 5
+    {"stats-eratio7",   1,  (void *)&prcopt_.eratio[4],  ""     },
+#endif
+#if NFREQ >= 6
+    {"stats-eratio8",   1,  (void *)&prcopt_.eratio[5],  ""     },
+#endif
     {"stats-errphase",  1,  (void *)&prcopt_.err[1],     "m"    },
     {"stats-errphaseel",1,  (void *)&prcopt_.err[2],     "m"    },
     {"stats-errphasebl",1,  (void *)&prcopt_.err[3],     "m/10km"},
@@ -451,6 +463,16 @@ static void buff2sysopts(void)
             prcopt_.snrmask.mask[i][j++]=atof(p);
         }
     }
+#if NFREQ >= 5
+    if (snrmask_[4][0]=='\0'&&snrmask_[0][0]!='\0') {
+        for (j=0;j<9;j++) prcopt_.snrmask.mask[4][j]=prcopt_.snrmask.mask[0][j];
+    }
+#endif
+#if NFREQ >= 6
+    if (snrmask_[5][0]=='\0'&&snrmask_[2][0]!='\0') {
+        for (j=0;j<9;j++) prcopt_.snrmask.mask[5][j]=prcopt_.snrmask.mask[2][j];
+    }
+#endif
     /* Guard number of frequencies */
     if (prcopt_.nf>NFREQ) {
        fprintf(stderr,"Number of frequencies %d limited to %d, rebuild with NFREQ=%d\n",prcopt_.nf, NFREQ, prcopt_.nf);

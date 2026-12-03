@@ -386,14 +386,15 @@ static double sdobs(const obsd_t *obs, int i, int j, int k)
     return pi==0.0||pj==0.0?0.0:pi-pj;
 }
 /* single-differenced geometry-free linear combination of phase --------------*/
-static double gfobs(const obsd_t *obs, int i, int j, int k, const nav_t *nav)
+static double gfobs(const obsd_t *obs, int i, int j, int f1, int f2, const nav_t *nav)
 {
     double freq1,freq2,L1,L2;
 
-    freq1=sat2freq(obs[i].sat,obs[i].code[0],nav);
-    freq2=sat2freq(obs[i].sat,obs[i].code[k],nav);
-    L1=sdobs(obs,i,j,0);
-    L2=sdobs(obs,i,j,k);
+    if (f1<0||f2<0||f1==f2) return 0.0;
+    freq1=sat2freq(obs[i].sat,obs[i].code[f1],nav);
+    freq2=sat2freq(obs[i].sat,obs[i].code[f2],nav);
+    L1=sdobs(obs,i,j,f1);
+    L2=sdobs(obs,i,j,f2);
     if (freq1==0.0||freq2==0.0||L1==0.0||L2==0.0) return 0.0;
     return L1*CLIGHT/freq1-L2*CLIGHT/freq2;
 }
@@ -409,10 +410,11 @@ static double varerr(int sat, int sys, double el, double snr_rover, double snr_b
     int nf=NF(opt),frq,code;
 
     frq=f%nf;code=f<nf?0:1;
+    double eratio=(opt->eratio[frq]>0.0)?opt->eratio[frq]:opt->eratio[0];
     /* increase variance for pseudoranges */
-    if (code) fact=opt->eratio[frq];
+    if (code) fact=eratio;
     /* else adjust variance between freqs */
-    else fact=opt->eratio[frq]/opt->eratio[0];
+    else fact=eratio/opt->eratio[0];
 
     /* adjust variance for constellation */
     switch (sys) {
@@ -724,28 +726,31 @@ static void detslp_ll(rtk_t *rtk, const obsd_t *obs, int i, int rcv)
 static void detslp_gf(rtk_t *rtk, const obsd_t *obs, int i, int j,
                            const nav_t *nav)
 {
-    int k,sat=obs[i].sat;
+    int k,f1,idx_m,sat=obs[i].sat,nf=rtk->opt.nf<NFREQ?rtk->opt.nf:NFREQ;
     double gf0,gf1;
 
     trace(4,"detslp_gf: i=%d j=%d\n",i,j);
 
     /* skip check if slip already detected or check disabled*/
     if (rtk->opt.thresslip==0) return;
-    for (k=0;k<rtk->opt.nf;k++)
+    for (k=0;k<nf;k++)
         if (rtk->ssat[sat-1].slip[k]&LLI_SLIP) return;
 
-    for (k=1;k<rtk->opt.nf;k++) {
-        /* calc SD geomotry free LC of phase between freq0 and freqk */
-        if ((gf1=gfobs(obs,i,j,k,nav))==0.0) continue;
+    if ((f1=sel_primary_freq(obs+i,nav,&rtk->opt))<0||f1>=NFREQ) return;
+    for (k=0;k<nf;k++) {
+        if (k==f1) continue;
+        /* calc SD geomotry free LC of phase between f1 and freq k */
+        if ((gf1=gfobs(obs,i,j,f1,k,nav))==0.0) continue;
 
-        gf0=rtk->ssat[sat-1].gf[k-1];    /* retrieve previous gf */
-        rtk->ssat[sat-1].gf[k-1]=gf1;    /* save current gf for next epoch */
+        idx_m=(k<f1)?k:(k-1);
+        gf0=rtk->ssat[sat-1].gf[idx_m];    /* retrieve previous gf */
+        rtk->ssat[sat-1].gf[idx_m]=gf1;    /* save current gf for next epoch */
 
         if (gf0!=0.0&&fabs(gf1-gf0)>rtk->opt.thresslip) {
-            rtk->ssat[sat-1].slip[0]|=LLI_SLIP;
-            rtk->ssat[sat-1].slip[k]|=LLI_SLIP;
-            errmsg(rtk,"slip detected GF jump (sat=%2d L1-L%d dGF=%.3f)\n",
-                sat,k+1,gf0-gf1);
+            rtk->ssat[sat-1].slip[f1]|=LLI_SLIP;
+            rtk->ssat[sat-1].slip[k ]|=LLI_SLIP;
+            errmsg(rtk,"slip detected GF jump (sat=%2d L%d-L%d dGF=%.3f)\n",
+                sat,f1+1,k+1,gf0-gf1);
         }
     }
 }
@@ -884,8 +889,10 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
             slip=rtk->ssat[sat[i]-1].slip[k];
             rejc=rtk->ssat[sat[i]-1].rejc[k];
             if (rtk->opt.ionoopt==IONOOPT_IFLC) {
-                f2=seliflc(rtk->opt.nf,rtk->ssat[sat[i]-1].sys);
-                slip|=rtk->ssat[sat[i]-1].slip[f2];
+                int f1=0;
+                if (sel_iflc_pair(obs+iu[i],nav,&rtk->opt,&f1,&f2)) {
+                    slip=rtk->ssat[sat[i]-1].slip[f1]|rtk->ssat[sat[i]-1].slip[f2];
+                }
             }
             if (rtk->opt.modear==ARMODE_INST||(!(slip&LLI_SLIP)&&rejc<2)) continue;
             /* reset phase-bias state if detecting cycle slip or outlier */
@@ -910,12 +917,13 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
                 bias[i]=cp-pr*freqi/CLIGHT;
             }
             else {  /* use ionosphere free calc with 2 freqs */
-                f2=seliflc(rtk->opt.nf,rtk->ssat[sat[i]-1].sys);
-                cp1=sdobs(obs,iu[i],ir[i],0);
+                int f1;
+                if (!sel_iflc_pair(obs+iu[i],nav,&rtk->opt,&f1,&f2)) continue;
+                cp1=sdobs(obs,iu[i],ir[i],f1);
                 cp2=sdobs(obs,iu[i],ir[i],f2);
-                pr1=sdobs(obs,iu[i],ir[i],NFREQ);
+                pr1=sdobs(obs,iu[i],ir[i],NFREQ+f1);
                 pr2=sdobs(obs,iu[i],ir[i],NFREQ+f2);
-                freq1=sat2freq(sat[i],obs[iu[i]].code[0],nav);
+                freq1=sat2freq(sat[i],obs[iu[i]].code[f1],nav);
                 freq2=sat2freq(sat[i],obs[iu[i]].code[f2],nav);
                 if (cp1==0.0||cp2==0.0||pr1==0.0||pr2==0.0||freq1<=0.0||freq2<=0.0) continue;
 
@@ -987,24 +995,25 @@ static void zdres_sat(int base, double r, const obsd_t *obs, const nav_t *nav,
     int i,nf=NF(opt),f2;
 
     if (opt->ionoopt==IONOOPT_IFLC) { /* iono-free linear combination */
-        freq1=sat2freq(obs->sat,obs->code[0],nav);
-        f2=seliflc(opt->nf,satsys(obs->sat,NULL));
+        int f1;
+        if (!sel_iflc_pair(obs,nav,opt,&f1,&f2)) return;
+        freq1=sat2freq(obs->sat,obs->code[f1],nav);
         freq2=sat2freq(obs->sat,obs->code[f2],nav);
 
         if (freq1==0.0||freq2==0.0) return;
 
-        if (testsnr(base,0,azel[1],obs->SNR[0],&opt->snrmask)||
+        if (testsnr(base,f1,azel[1],obs->SNR[f1],&opt->snrmask)||
             testsnr(base,f2,azel[1],obs->SNR[f2],&opt->snrmask)) return;
 
         C1= SQR(freq1)/(SQR(freq1)-SQR(freq2));
         C2=-SQR(freq2)/(SQR(freq1)-SQR(freq2));
-        dant_if=C1*dant[0]+C2*dant[f2];
+        dant_if=C1*dant[f1]+C2*dant[f2];
 
-        if (obs->L[0]!=0.0&&obs->L[f2]!=0.0) {
-            y[0]=C1*obs->L[0]*CLIGHT/freq1+C2*obs->L[f2]*CLIGHT/freq2-r-dant_if;
+        if (obs->L[f1]!=0.0&&obs->L[f2]!=0.0) {
+            y[0]=C1*obs->L[f1]*CLIGHT/freq1+C2*obs->L[f2]*CLIGHT/freq2-r-dant_if;
         }
-        if (obs->P[0]!=0.0&&obs->P[f2]!=0.0) {
-            y[nf]=C1*obs->P[0]+C2*obs->P[f2]-r-dant_if;
+        if (obs->P[f1]!=0.0&&obs->P[f2]!=0.0) {
+            y[nf]=C1*obs->P[f1]+C2*obs->P[f2]-r-dant_if;
         }
         freq[0]=1.0;
     }
@@ -1096,7 +1105,10 @@ static int zdres(int base, const obsd_t *obs, int n, const double *rs,
     trace(4,"rr_=%.3f %.3f %.3f\n",rr_[0],rr_[1],rr_[2]);
     trace(4,"pos=%.9f %.9f %.3f\n",pos[0]*R2D,pos[1]*R2D,pos[2]);
     for (i=0;i<n;i++) {
-        if ((obs[i].L[0]==0&&obs[i].L[1]==0&&obs[i].L[2]==0)||base==0) continue;
+        int j,has_l=0;
+        if (base==0) continue;
+        for (j=0;j<nf;j++) if (obs[i].L[j]!=0.0) { has_l=1; break; }
+        if (!has_l) continue;
         trace(3,"sat=%2d rs=%13.3f %13.3f %13.3f dts=%13.10f az=%6.1f el=%5.1f\n",
               obs[i].sat,rs[i*6],rs[1+i*6],rs[2+i*6],dts[i*2],azel[i*2]*R2D,
               azel[1+i*2]*R2D);
@@ -2211,10 +2223,14 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
 
             /* update valid satellite status for ambiguity control */
             rtk->sol.ns=0;
-            for (i=0;i<ns;i++) for (f=0;f<nf;f++) {
-                if (!rtk->ssat[sat[i]-1].vsat[f]) continue;
-                rtk->ssat[sat[i]-1].outc[f]=0;
-                if (f==0) rtk->sol.ns++; /* valid satellite count by L1 */
+            for (i=0;i<ns;i++) {
+                int valid=0;
+                for (f=0;f<nf;f++) {
+                    if (!rtk->ssat[sat[i]-1].vsat[f]) continue;
+                    rtk->ssat[sat[i]-1].outc[f]=0;
+                    valid=1;
+                }
+                if (valid) rtk->sol.ns++; /* valid satellite count across active bands */
             }
             /* too few valid phases */
             if (rtk->sol.ns<4) {

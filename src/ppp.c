@@ -392,27 +392,29 @@ static inline void initx(rtk_t *rtk, double xi, double var, int i)
     rtk->P[i+i*rtk->nx]=var;
 }
 /* geometry-free phase measurement -------------------------------------------*/
-static double gfmeas(const obsd_t *obs, const nav_t *nav, int f2)
+static double gfmeas(const obsd_t *obs, const nav_t *nav, int f1, int f2)
 {
     double freq1,freq2;
 
-    freq1=sat2freq(obs->sat,obs->code[0],nav);
+    if (f1<0||f2<0||f1==f2) return 0.0;
+    freq1=sat2freq(obs->sat,obs->code[f1],nav);
     freq2=sat2freq(obs->sat,obs->code[f2],nav);
-    if (freq1==0.0||freq2==0.0||obs->L[0]==0.0||obs->L[f2]==0.0) return 0.0;
-    return (obs->L[0]/freq1-obs->L[f2]/freq2)*CLIGHT;
+    if (freq1==0.0||freq2==0.0||obs->L[f1]==0.0||obs->L[f2]==0.0) return 0.0;
+    return (obs->L[f1]/freq1-obs->L[f2]/freq2)*CLIGHT;
 }
 /* Melbourne-Wubbena linear combination --------------------------------------*/
-static double mwmeas(const obsd_t *obs, const nav_t *nav, int f2)
+static double mwmeas(const obsd_t *obs, const nav_t *nav, int f1, int f2)
 {
     double freq1,freq2;
 
-    freq1=sat2freq(obs->sat,obs->code[0],nav);
+    if (f1<0||f2<0||f1==f2) return 0.0;
+    freq1=sat2freq(obs->sat,obs->code[f1],nav);
     freq2=sat2freq(obs->sat,obs->code[f2],nav);
 
-    if (freq1==0.0||freq2==0.0||obs->L[0]==0.0||obs->L[f2]==0.0||
-        obs->P[0]==0.0||obs->P[f2]==0.0) return 0.0;
-    return (obs->L[0]-obs->L[f2])*CLIGHT/(freq1-freq2)-
-           (freq1*obs->P[0]+freq2*obs->P[f2])/(freq1+freq2);
+    if (freq1==0.0||freq2==0.0||obs->L[f1]==0.0||obs->L[f2]==0.0||
+        obs->P[f1]==0.0||obs->P[f2]==0.0) return 0.0;
+    return (obs->L[f1]-obs->L[f2])*CLIGHT/(freq1-freq2)-
+           (freq1*obs->P[f1]+freq2*obs->P[f2])/(freq1+freq2);
 }
 /* antenna corrected measurements --------------------------------------------*/
 static void corr_meas(const obsd_t *obs, const nav_t *nav, const double *azel,
@@ -421,7 +423,7 @@ static void corr_meas(const obsd_t *obs, const nav_t *nav, const double *azel,
                       double *Lc, double *Pc)
 {
     double freq[NFREQ]={0},C1,C2;
-    int i,ix=0,frq2,sys=satsys(obs->sat,NULL);
+    int i,frq1,frq2,sys=satsys(obs->sat,NULL);
 
     for (i=0;i<opt->nf;i++) {
         L[i]=P[i]=0.0;
@@ -445,14 +447,14 @@ static void corr_meas(const obsd_t *obs, const nav_t *nav, const double *azel,
     }
     /* choose freqs for iono-free LC */
     *Lc=*Pc=0.0;
-    frq2=seliflc(opt->nf,satsys(obs->sat,NULL));
-    if (freq[0]==0.0||freq[frq2]==0.0) return;
-    C1= SQR(freq[0])/(SQR(freq[0])-SQR(freq[frq2]));
-    C2=-SQR(freq[frq2])/(SQR(freq[0])-SQR(freq[frq2]));
+    if (!sel_iflc_pair(obs,nav,opt,&frq1,&frq2)) return;
+    if (freq[frq1]==0.0||freq[frq2]==0.0) return;
+    C1= SQR(freq[frq1])/(SQR(freq[frq1])-SQR(freq[frq2]));
+    C2=-SQR(freq[frq2])/(SQR(freq[frq1])-SQR(freq[frq2]));
 
-    if (L[0]!=0.0&&L[frq2]!=0.0) *Lc=C1*L[0]+C2*L[frq2];
-    if (P[0]!=0.0&&P[frq2]!=0.0) *Pc=C1*P[0]+C2*P[frq2];
-    trace(4,"corr_meas: sat=%d f2=%d, Lc=%.3f Pc=%.3f\n",obs->sat,frq2,*Lc,*Pc);
+    if (L[frq1]!=0.0&&L[frq2]!=0.0) *Lc=C1*L[frq1]+C2*L[frq2];
+    if (P[frq1]!=0.0&&P[frq2]!=0.0) *Pc=C1*P[frq1]+C2*P[frq2];
+    trace(4,"corr_meas: sat=%d f1=%d f2=%d, Lc=%.3f Pc=%.3f\n",obs->sat,frq1,frq2,*Lc,*Pc);
 }
 /* detect cycle slip by LLI --------------------------------------------------*/
 static void detslp_ll(rtk_t *rtk, const obsd_t *obs, int n)
@@ -474,27 +476,30 @@ static void detslp_ll(rtk_t *rtk, const obsd_t *obs, int n)
 static void detslp_gf(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 {
     double gf0,gf1;
-    int i,k,sat;
+    int i,k,f1,idx_m,sat;
 
     trace(4,"detslp_gf: n=%d\n",n);
 
     if (rtk->opt.thresslip==0) return;  /* return if check disabled */
     for (i=0;i<n&&i<MAXOBS;i++) {
         sat=obs[i].sat;
-        for (k=1;k<rtk->opt.nf;k++) {
+        if ((f1=sel_primary_freq(obs+i,nav,&rtk->opt))<0) continue;
+        for (k=0;k<rtk->opt.nf;k++) {
+            if (k==f1) continue;
             /* skip check if slip already detected */
             if (rtk->ssat[sat-1].slip[k]&LLI_SLIP) continue;
-            /* calc SD geomotry free LC of phase between freq0 and freqk */
-            if ((gf1=gfmeas(obs+i,nav,k))==0.0) continue;
+            /* calc SD geomotry free LC of phase between f1 and freq k */
+            if ((gf1=gfmeas(obs+i,nav,f1,k))==0.0) continue;
 
-            gf0=rtk->ssat[sat-1].gf[k-1];    /* retrieve previous gf */
-            rtk->ssat[sat-1].gf[k-1]=gf1;    /* save current gf for next epoch */
+            idx_m=(k<f1)?k:(k-1);
+            gf0=rtk->ssat[sat-1].gf[idx_m];    /* retrieve previous gf */
+            rtk->ssat[sat-1].gf[idx_m]=gf1;    /* save current gf for next epoch */
 
             if (gf0!=0.0&&fabs(gf1-gf0)>rtk->opt.thresslip) {
-                rtk->ssat[sat-1].slip[0]|=LLI_SLIP;
-                rtk->ssat[sat-1].slip[k]|=LLI_SLIP;
-                trace(3,"slip detected GF jump (sat=%2d L1-L%d dGF=%.3f)\n",
-                    sat,k+1,gf0-gf1);
+                rtk->ssat[sat-1].slip[f1]|=LLI_SLIP;
+                rtk->ssat[sat-1].slip[k ]|=LLI_SLIP;
+                trace(3,"slip detected GF jump (sat=%2d L%d-L%d dGF=%.3f)\n",
+                    sat,f1+1,k+1,gf0-gf1);
             }
         }
     }
@@ -503,26 +508,29 @@ static void detslp_gf(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 static void detslp_mw(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 {
     double mw0,mw1;
-    int i,j,k,sat;
+    int i,k,f1,idx_m,sat;
 
     trace(4,"detslp_mw: n=%d\n",n);
 
     for (i=0;i<n&&i<MAXOBS;i++) {
         sat=obs[i].sat;
-        for (k=1;k<rtk->opt.nf;k++) {
+        if ((f1=sel_primary_freq(obs+i,nav,&rtk->opt))<0) continue;
+        for (k=0;k<rtk->opt.nf;k++) {
+            if (k==f1) continue;
             /* skip check if slip already detected */
             if (rtk->ssat[sat-1].slip[k]&LLI_SLIP) continue;
-            /* calc MW LC of phase between freq0 and freqk */
-            if ((mw1=mwmeas(obs+i,nav,k))==0.0) continue;
+            /* calc MW LC of phase between f1 and freq k */
+            if ((mw1=mwmeas(obs+i,nav,f1,k))==0.0) continue;
 
-            mw0=rtk->ssat[sat-1].mw[k-1];    /* retrieve previous mw */
-            rtk->ssat[sat-1].mw[k-1]=mw1;    /* save current mw for next epoch */
+            idx_m=(k<f1)?k:(k-1);
+            mw0=rtk->ssat[sat-1].mw[idx_m];    /* retrieve previous mw */
+            rtk->ssat[sat-1].mw[idx_m]=mw1;    /* save current mw for next epoch */
 
             if (mw0!=0.0&&fabs(mw1-mw0)>THRES_MW_JUMP) {
-                rtk->ssat[sat-1].slip[0]|=LLI_SLIP;
-                rtk->ssat[sat-1].slip[k]|=LLI_SLIP;
-                trace(3,"slip detected MW jump (sat=%2d L1-L%d dMW=%.3f)\n",
-                    sat,k+1,mw0-mw1);
+                rtk->ssat[sat-1].slip[f1]|=LLI_SLIP;
+                rtk->ssat[sat-1].slip[k ]|=LLI_SLIP;
+                trace(3,"slip detected MW jump (sat=%2d L%d-L%d dMW=%.3f)\n",
+                    sat,f1+1,k+1,mw0-mw1);
             }
         }
     }
@@ -672,18 +680,22 @@ static void udiono_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 {
     double freq1,freq2,ion,sinel,pos[3],*azel,var=VAR_IONO;
     char *p;
-    int i,j,f2,gap_resion=GAP_RESION,sat;
+    int i,j,gap_resion=GAP_RESION,sat;
 
     trace(3,"udiono_ppp:\n");
 
     if ((p=strstr(rtk->opt.pppopt,"-GAP_RESION="))) {
         sscanf(p,"-GAP_RESION=%d",&gap_resion);
     }
-    /* reset ionosphere delay estimate if outage too long */
+    /* reset ionosphere delay estimate if outage too long across all freqs */
     for (i=0;i<MAXSAT;i++) {
         j=II(i+1,&rtk->opt);
-        if (rtk->x[j]!=0.0&&(int)rtk->ssat[i].outc[0]>gap_resion) {
-            rtk->x[j]=0.0;
+        if (rtk->x[j]!=0.0) {
+            int f_out=1;
+            for (int f=0;f<rtk->opt.nf;f++) {
+                if ((int)rtk->ssat[i].outc[f]<=gap_resion) { f_out=0; break; }
+            }
+            if (f_out) rtk->x[j]=0.0;
         }
     }
     for (i=0;i<n;i++) {
@@ -691,32 +703,33 @@ static void udiono_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         j=II(sat,&rtk->opt);
         if (rtk->x[j]==0.0) {
             /* initialize ionosphere delay estimates if zero */
+            int f1,f2;
             ecef2pos(rtk->sol.rr,pos);
             azel=rtk->ssat[sat-1].azel;
-            f2=seliflc(rtk->opt.nf,satsys(sat,NULL));
-            if (testsnr(0,0,azel[1],obs[i].SNR[0],&rtk->opt.snrmask)) continue;
-            freq1=sat2freq(sat,obs[i].code[0],nav);
+            if (!sel_iflc_pair(obs+i,nav,&rtk->opt,&f1,&f2)) continue;
+            if (testsnr(0,f1,azel[1],obs[i].SNR[f1],&rtk->opt.snrmask)) continue;
+            freq1=sat2freq(sat,obs[i].code[f1],nav);
             freq2=sat2freq(sat,obs[i].code[f2],nav);
             if (freq1==0.0) continue;
-            if (obs[i].P[0]==0.0||obs[i].P[f2]==0.0||freq2==0.0||
+            if (obs[i].P[f1]==0.0||obs[i].P[f2]==0.0||freq2==0.0||
                     testsnr(0,f2,azel[1],obs[i].SNR[f2],&rtk->opt.snrmask)) {
                 continue;
             }
             /* use pseudorange difference adjusted by freq for initial estimate */
             int sys=satsys(sat,NULL);
-            double P0_corr=obs[i].P[0];
+            double P0_corr=obs[i].P[f1];
             double Pf_corr=obs[i].P[f2];
             if (rtk->opt.sateph==EPHOPT_SSRAPC||rtk->opt.sateph==EPHOPT_SSRCOM) {
                 /* apply SSR correction */
-                P0_corr-=nav->ssr[obs[i].sat-1].cbias[obs[i].code[0]-1];
+                P0_corr-=nav->ssr[obs[i].sat-1].cbias[obs[i].code[f1]-1];
                 Pf_corr-=nav->ssr[obs[i].sat-1].cbias[obs[i].code[f2]-1];
             }
             else {   /* apply code bias corrections from file */
-                P0_corr-=code2bias(nav,sys,sat,obs[i].code[0],1);
+                P0_corr-=code2bias(nav,sys,sat,obs[i].code[f1],1);
                 Pf_corr-=code2bias(nav,sys,sat,obs[i].code[f2],1);
             }
             ion=(P0_corr-Pf_corr)/(SQR(FREQL1/freq1)-SQR(FREQL1/freq2));
-            trace(3,"P1=%.3f P2=%.3f frq1=%.1f frq2=%.1f\n",obs[i].P[0],obs[i].P[f2],freq1,freq2);
+            trace(3,"P1=%.3f P2=%.3f frq1=%.1f frq2=%.1f\n",obs[i].P[f1],obs[i].P[f2],freq1,freq2);
             var=VAR_IONO;
             /* adjust delay estimate by path length */
             ion/=ionmapf(pos,azel);
@@ -784,18 +797,21 @@ static void udbias_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
             bias[i]=0.0;
 
             if (rtk->opt.ionoopt==IONOOPT_IFLC) {
+                int f1,f2;
                 bias[i]=Lc-Pc;
-                int f2=seliflc(rtk->opt.nf,rtk->ssat[sat-1].sys);
-                slip[i]=rtk->ssat[sat-1].slip[0]||rtk->ssat[sat-1].slip[f2];
+                if (sel_iflc_pair(obs+i,nav,&rtk->opt,&f1,&f2)) {
+                    slip[i]=rtk->ssat[sat-1].slip[f1]||rtk->ssat[sat-1].slip[f2];
+                }
             }
             else if (L[f]!=0.0&&P[f]!=0.0) {
-                freq1=sat2freq(sat,obs[i].code[0],nav);
+                int f1=sel_primary_freq(obs+i,nav,&rtk->opt);
+                freq1=(f1>=0)?sat2freq(sat,obs[i].code[f1],nav):0.0;
                 freq2=sat2freq(sat,obs[i].code[f],nav);
                 slip[i]=rtk->ssat[sat-1].slip[f];
-                if (f==0||obs[i].P[0]==0.0||obs[i].P[f]==0.0||freq1==0.0||freq2==0.0)
+                if (f1<0||f==f1||obs[i].P[f1]==0.0||obs[i].P[f]==0.0||freq1==0.0||freq2==0.0)
                     ion=0;
                 else
-                    ion=(obs[i].P[0]-obs[i].P[f])/(1.0-SQR(freq1/freq2));
+                    ion=(obs[i].P[f1]-obs[i].P[f])/(1.0-SQR(freq1/freq2));
                 bias[i]=L[f]-P[f]+2.0*ion*SQR(freq1/freq2);
             }
             if (rtk->x[j]==0.0||slip[i]||bias[i]==0.0) continue;
@@ -1134,12 +1150,14 @@ static void update_stat(rtk_t *rtk, const obsd_t *obs, int n, int stat)
     /* test # of valid satellites */
     rtk->sol.ns=0;
     for (i=0;i<n&&i<MAXOBS;i++) {
+        int valid=0;
         for (j=0;j<opt->nf;j++) {
             if (!rtk->ssat[obs[i].sat-1].vsat[j]) continue;
             rtk->ssat[obs[i].sat-1].lock[j]++;
             rtk->ssat[obs[i].sat-1].outc[j]=0;
-            if (j==0) rtk->sol.ns++;
+            valid=1;
         }
+        if (valid) rtk->sol.ns++;
     }
     rtk->sol.stat=rtk->sol.ns<MIN_NSAT_SOL?SOLQ_NONE:stat;
 

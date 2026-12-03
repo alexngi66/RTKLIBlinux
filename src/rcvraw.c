@@ -52,12 +52,21 @@
 #include "rtklib.h"
 
 #define P2_8        0.00390625            /* 2^-8 */
+#ifndef P2_9
+#define P2_9        0.001953125           /* 2^-9 */
+#endif
 #define P2_15       3.051757812500000E-05 /* 2^-15 */
 #define P2_28       3.725290298461914E-09 /* 2^-28 */
 #define P2_34       5.820766091346740E-11 /* 2^-34 */
 #define P2_41       4.547473508864641E-13 /* 2^-41 */
+#ifndef P2_44
+#define P2_44       5.684341886080802E-14 /* 2^-44 */
+#endif
 #define P2_46       1.421085471520200E-14 /* 2^-46 */
 #define P2_51       4.440892098500626E-16 /* 2^-51 */
+#ifndef P2_57
+#define P2_57       6.938893903907228E-18 /* 2^-57 */
+#endif
 #define P2_59       1.734723475976810E-18 /* 2^-59 */
 #define P2_66       1.355252715606881E-20 /* 2^-66 */
 #define P2_68       3.388131789017201E-21 /* 2^-68 */
@@ -1257,6 +1266,234 @@ static int decode_frame_utc(const uint8_t *buff, double *utc)
     }
     return 0;
     }
+/* 64-bit bitfield extraction (for 33-bit B-CNAV orbital fields) -----------*/
+static uint64_t getbitu64(const uint8_t *buff, int pos, int len)
+{
+    uint64_t bits=0;
+    int i;
+    for (i=pos;i<pos+len;i++) {
+        bits=(bits<<1)+((buff[i/8]>>(7-i%8))&1u);
+    }
+    return bits;
+}
+static int64_t getbits64(const uint8_t *buff, int pos, int len)
+{
+    uint64_t bits=getbitu64(buff,pos,len);
+    if (len<=0||64<=len||!(bits&(1ULL<<(len-1)))) return (int64_t)bits;
+    return (int64_t)(bits|(~0ULL<<len));
+}
+/* decode BDS-3 B-CNAV1 ephemeris (B1C) --------------------------------------
+* args   : uint8_t *sf1     I   Subframe 1 (9 bytes, or NULL if unavailable)
+*          uint8_t *sf2     I   Subframe 2 (72 bytes, 576 data bits, CRC checked)
+*          uint8_t *sf3     I   Subframe 3 (30 bytes, or NULL if unavailable)
+*          int     prn      I   BDS satellite PRN (1..63)
+*          gtime_t time     I   current receiver time
+*          eph_t   *eph     IO  BDS ephemeris
+* return : status (1:ok, 0:error)
+*-----------------------------------------------------------------------------*/
+extern int decode_bds_bcnav1(const uint8_t *sf1, const uint8_t *sf2,
+                             const uint8_t *sf3, int prn, gtime_t time,
+                             eph_t *eph)
+{
+    eph_t eph_bds={0};
+    double A_ref,sow,toc_s;
+    int week,how,soh,stype,sat;
+    (void)time;
+
+    trace(4,"decode_bds_bcnav1: prn=%d\n",prn);
+    if (!sf2||!eph||!(sat=satno(SYS_CMP,prn))) return 0;
+
+    week       =(int)getbitu(sf2,  0,13);
+    how        =(int)getbitu(sf2, 13, 8);
+    eph_bds.iodc=(int)getbitu(sf2, 21,10);
+    eph_bds.iode=(int)getbitu(sf2, 31, 8);
+    eph_bds.toes=getbitu(sf2, 39,11)*300.0;
+    stype      =(int)getbitu(sf2, 50, 2);
+
+    if (stype==0||how>=168) {
+        trace(3,"decode_bds_bcnav1 error: prn=%d stype=%d how=%d\n",prn,stype,how);
+        return 0;
+    }
+    A_ref=(stype==1||stype==2)?42162200.0:27906100.0;
+    eph_bds.A   =A_ref+getbits(sf2, 52,26)*P2_9;
+    if (eph_bds.A<=0.0) return 0;
+    eph_bds.Adot=getbits(sf2, 78,25)*P2_21;
+    eph_bds.deln=getbits(sf2,103,17)*P2_44*SC2RAD;
+    eph_bds.ndot=getbits(sf2,120,23)*P2_57*SC2RAD;
+    eph_bds.M0  =(double)getbits64(sf2,143,33)*P2_32*SC2RAD;
+    eph_bds.e   =(double)getbitu64(sf2,176,33)*P2_34;
+    eph_bds.omg =(double)getbits64(sf2,209,33)*P2_32*SC2RAD;
+    eph_bds.OMG0=(double)getbits64(sf2,242,33)*P2_32*SC2RAD;
+    eph_bds.i0  =(double)getbits64(sf2,275,33)*P2_32*SC2RAD;
+    eph_bds.OMGd=getbits(sf2,308,19)*P2_44*SC2RAD;
+    eph_bds.idot=getbits(sf2,327,15)*P2_44*SC2RAD;
+    eph_bds.cis =getbits(sf2,342,16)*P2_30;
+    eph_bds.cic =getbits(sf2,358,16)*P2_30;
+    eph_bds.crs =getbits(sf2,374,24)*P2_8;
+    eph_bds.crc =getbits(sf2,398,24)*P2_8;
+    eph_bds.cus =getbits(sf2,422,21)*P2_30;
+    eph_bds.cuc =getbits(sf2,443,21)*P2_30;
+    toc_s       =getbitu(sf2,464,11)*300.0;
+    eph_bds.f0  =getbits(sf2,475,25)*P2_34;
+    eph_bds.f1  =getbits(sf2,500,22)*P2_50;
+    eph_bds.f2  =getbits(sf2,522,11)*P2_66;
+    eph_bds.tgd[3]=getbits(sf2,533,12)*P2_34; /* TGD_B2ap */
+    eph_bds.tgd[4]=getbits(sf2,545,12)*P2_34; /* ISC_B1Cd */
+    eph_bds.tgd[2]=getbits(sf2,557,12)*P2_34; /* TGD_B1Cp */
+
+    sow=how*3600.0;
+    if (sf1) {
+        soh=(int)getbitu(sf1,21,8);
+        if (soh<200) sow+=soh*18.0;
+    }
+    if (sf3) {
+        eph_bds.svh=(int)getbitu(sf3, 6,2);
+        eph_bds.sva=(int)getbitu(sf3,11,4);
+    }
+    eph_bds.ttr=bdt2gpst(bdt2time(week,sow));
+    if      (eph_bds.toes-sow> 302400.0) week--;
+    else if (eph_bds.toes-sow<-302400.0) week++;
+    eph_bds.week=week;
+    eph_bds.toe=bdt2gpst(bdt2time(week,eph_bds.toes));
+    eph_bds.toc=bdt2gpst(bdt2time(week,toc_s));
+    eph_bds.sat=sat;
+    eph_bds.code=1; /* data source: B1C */
+    eph_bds.flag=(stype==1)?2:1; /* 2:GEO, 1:IGSO/MEO */
+    *eph=eph_bds;
+    return 1;
+}
+/* decode BDS-3 B-CNAV2 ephemeris (B2a) --------------------------------------
+* args   : uint8_t *buff    I   99-byte concatenated MT10(33B)+MT11(33B)+MT30(33B)
+*          int     prn      I   BDS satellite PRN (1..63)
+*          gtime_t time     I   current receiver time
+*          eph_t   *eph     IO  BDS ephemeris
+* return : status (1:ok, 0:error)
+*-----------------------------------------------------------------------------*/
+extern int decode_bds_bcnav2(const uint8_t *buff, int prn, gtime_t time,
+                             eph_t *eph)
+{
+    eph_t eph_bds={0};
+    const uint8_t *mt10,*mt11,*mt30;
+    double A_ref,sow,toc_s;
+    int week,stype,sat;
+    (void)time;
+
+    trace(4,"decode_bds_bcnav2: prn=%d\n",prn);
+    if (!buff||!eph||!(sat=satno(SYS_CMP,prn))) return 0;
+
+    mt10=buff;
+    mt11=buff+33;
+    mt30=buff+66;
+    if (getbitu(mt10,6,6)!=10||getbitu(mt11,6,6)!=11||getbitu(mt30,6,6)!=30) {
+        return 0;
+    }
+    if ((int)getbitu(mt10,0,6)!=prn||(int)getbitu(mt11,0,6)!=prn||
+        (int)getbitu(mt30,0,6)!=prn) {
+        return 0;
+    }
+    sow         =getbitu(mt10,12,18)*3.0;
+    week        =(int)getbitu(mt10,30,13);
+    eph_bds.iode=(int)getbitu(mt10,53, 8);
+    eph_bds.toes=getbitu(mt10,61,11)*300.0;
+    stype       =(int)getbitu(mt10,72, 2);
+    if (stype==0) return 0;
+
+    A_ref=(stype==1||stype==2)?42162200.0:27906100.0;
+    eph_bds.A   =A_ref+getbits(mt10, 74,26)*P2_9;
+    if (eph_bds.A<=0.0) return 0;
+    eph_bds.Adot=getbits(mt10,100,25)*P2_21;
+    eph_bds.deln=getbits(mt10,125,17)*P2_44*SC2RAD;
+    eph_bds.ndot=getbits(mt10,142,23)*P2_57*SC2RAD;
+    eph_bds.M0  =(double)getbits64(mt10,165,33)*P2_32*SC2RAD;
+    eph_bds.e   =(double)getbitu64(mt10,198,33)*P2_34;
+    eph_bds.omg =(double)getbits64(mt10,231,33)*P2_32*SC2RAD;
+
+    eph_bds.svh =(int)getbitu(mt11, 30, 2);
+    eph_bds.OMG0=(double)getbits64(mt11, 42,33)*P2_32*SC2RAD;
+    eph_bds.i0  =(double)getbits64(mt11, 75,33)*P2_32*SC2RAD;
+    eph_bds.OMGd=getbits(mt11,108,19)*P2_44*SC2RAD;
+    eph_bds.idot=getbits(mt11,127,15)*P2_44*SC2RAD;
+    eph_bds.cis =getbits(mt11,142,16)*P2_30;
+    eph_bds.cic =getbits(mt11,158,16)*P2_30;
+    eph_bds.crs =getbits(mt11,174,24)*P2_8;
+    eph_bds.crc =getbits(mt11,198,24)*P2_8;
+    eph_bds.cus =getbits(mt11,222,21)*P2_30;
+    eph_bds.cuc =getbits(mt11,243,21)*P2_30;
+
+    eph_bds.svh|=(int)getbitu(mt30, 30, 2);
+    toc_s       =getbitu(mt30, 42,11)*300.0;
+    eph_bds.f0  =getbits(mt30, 53,25)*P2_34;
+    eph_bds.f1  =getbits(mt30, 78,22)*P2_50;
+    eph_bds.f2  =getbits(mt30,100,11)*P2_66;
+    eph_bds.iodc=(int)getbitu(mt30,111,10);
+    eph_bds.tgd[3]=getbits(mt30,121,12)*P2_34; /* TGD_B2ap */
+    eph_bds.tgd[5]=getbits(mt30,133,12)*P2_34; /* ISC_B2ad */
+    eph_bds.tgd[2]=getbits(mt30,219,12)*P2_34; /* TGD_B1Cp */
+
+    if (fabs(toc_s-eph_bds.toes)>1e-3) {
+        trace(3,"decode_bds_bcnav2 error: toe=%.0f toc=%.0f\n",eph_bds.toes,toc_s);
+        return 0;
+    }
+    eph_bds.ttr=bdt2gpst(bdt2time(week,sow));
+    if      (eph_bds.toes-sow> 302400.0) week--;
+    else if (eph_bds.toes-sow<-302400.0) week++;
+    eph_bds.week=week;
+    eph_bds.toe=bdt2gpst(bdt2time(week,eph_bds.toes));
+    eph_bds.toc=bdt2gpst(bdt2time(week,toc_s));
+    eph_bds.sat=sat;
+    eph_bds.code=3; /* data source: B2a */
+    eph_bds.flag=(stype==1)?2:1;
+    *eph=eph_bds;
+    return 1;
+}
+/* decode GPS/QZSS CNAV navigation message (MT30/MT33) -------------------------
+* args   : uint8_t *buff    I   38-byte CNAV frame (300 bits MSB-first, CRC checked)
+*          int     sat      I   satellite number
+*          gtime_t time     I   current receiver time
+*          eph_t   *eph     IO  optional ephemeris (updates TGD if matching sat)
+*          double  *ion     IO  optional Klobuchar ionosphere (8 elements)
+*          double  *utc     IO  optional UTC parameters (8 elements)
+* return : status (9:ion/utc updated, 0:ok/no update)
+*-----------------------------------------------------------------------------*/
+extern int decode_gps_cnav(const uint8_t *buff, int sat, gtime_t time,
+                           eph_t *eph, double *ion, double *utc)
+{
+    int mt,tgd_i;
+    (void)time;
+
+    if (!buff) return 0;
+    mt=(int)getbitu(buff,14,6);
+
+    if (mt==30) {
+        if (eph&&eph->sat==sat) {
+            tgd_i=getbits(buff,127,13);
+            if (tgd_i!=-4096) eph->tgd[0]=tgd_i*P2_35;
+        }
+        if (ion) {
+            ion[0]=getbits(buff,192,8)*P2_30;
+            ion[1]=getbits(buff,200,8)*P2_27;
+            ion[2]=getbits(buff,208,8)*P2_24;
+            ion[3]=getbits(buff,216,8)*P2_24;
+            ion[4]=getbits(buff,224,8)*P2P11;
+            ion[5]=getbits(buff,232,8)*P2P14;
+            ion[6]=getbits(buff,240,8)*P2P16;
+            ion[7]=getbits(buff,248,8)*P2P16;
+            return 9;
+        }
+    }
+    else if (mt==33&&utc) {
+        utc[0]=getbits(buff,127,16)*P2_35; /* A0 (s) */
+        utc[1]=getbits(buff,143,13)*P2_51; /* A1 (s/s) */
+        utc[2]=getbitu(buff,171,16)*16.0;  /* tot (s) */
+        utc[3]=getbitu(buff,187,13);       /* WNt (13-bit full week) */
+        utc[4]=getbits(buff,163, 8);       /* dt_LS */
+        utc[5]=getbitu(buff,200,13);       /* WN_LSF (13-bit full week) */
+        utc[6]=getbitu(buff,213, 4);       /* DN */
+        utc[7]=getbits(buff,217, 8);       /* dt_LSF */
+        return 9;
+    }
+    return 0;
+}
 /* decode GPS/QZSS navigation data ---------------------------------------------
 * decode GPS/QZSS navigation data (ref [1],[4])
 * args   : uint8_t *buff    I   GPS/QZSS navigation data (w/o parity bits)
@@ -1314,7 +1551,7 @@ extern int init_raw(raw_t *raw, int format)
     raw->sbsmsg=sbsmsg0;
     raw->msgtype[0]='\0';
     for (i=0;i<MAXSAT;i++) {
-        for (j=0;j<380;j++) raw->subfrm[i][j]=0;
+        for (j=0;j<(int)sizeof(raw->subfrm[i]);j++) raw->subfrm[i][j]=0;
         for (j=0;j<NFREQ+NEXOBS;j++) {
             raw->tobs [i][j]=time0;
             raw->lockt[i][j]=0.0;
@@ -1339,6 +1576,12 @@ extern int init_raw(raw_t *raw, int format)
     raw->nav.geph =NULL;
     raw->nav.seph =NULL;
     raw->rcv_data =NULL;
+    memset(&raw->gal_has,0,sizeof(raw->gal_has));
+    raw->has_page_cnt=0;
+    memset(&raw->gal_osnma,0,sizeof(raw->gal_osnma));
+    raw->osnma_frame_cnt=0;
+    memset(&raw->rf_mon,0,sizeof(raw->rf_mon));
+    memset(&raw->cor_stat,0,sizeof(raw->cor_stat));
     
     if (!(raw->obs.data =(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
         !(raw->obuf.data=(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
