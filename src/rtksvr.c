@@ -313,17 +313,20 @@ static void update_antpos(rtksvr_t *svr, int index) {
 /* update ssr corrections ----------------------------------------------------*/
 static void update_ssr(rtksvr_t *svr, int index)
 {
+    ssr_t *src_ssr=(svr->format[index]==STRFMT_RTCM3)?svr->rtcm[index].ssr:
+                   svr->raw[index].nav.ssr;
+
     for (int i=0;i<MAXSAT;i++) {
         int sat=i+1;
-        if (!svr->rtcm[index].ssr[i].update) continue;
-        svr->rtcm[index].ssr[i].update=0; // just check once per update 
+        if (!src_ssr[i].update) continue;
+        src_ssr[i].update=0; // just check once per update 
 
         // Check consistency between iods of orbit and clock.
-        if (svr->rtcm[index].ssr[i].iod[0]!=svr->rtcm[index].ssr[i].iod[1])
+        if (src_ssr[i].iod[0]!=src_ssr[i].iod[1])
             continue;
 
         // Check consistency of iode between ssr and broadcast.
-        int ssr_iode=svr->rtcm[index].ssr[i].iode, iode=-1;
+        int ssr_iode=src_ssr[i].iode, iode=-1;
         if (ssr_iode<0) continue;
         int prn;
         if (satsys(sat, &prn)!=SYS_GLO) {
@@ -349,13 +352,15 @@ static void update_ssr(rtksvr_t *svr, int index)
             if (svr->nav.ssr[i].iode!=ssr_iode) {
                 trace(4,"update_ssr_iode: sat=%d %d->%d\n",sat,svr->nav.ssr[i].iode,ssr_iode);
             }
-            svr->nav.ssr[i]=svr->rtcm[index].ssr[i];
+            svr->nav.ssr[i]=src_ssr[i];
        }
     }
     svr->nmsg[index][7]++;
 
     /* update vtec */
-    svr->nav.vtec=svr->rtcm[index].nav.vtec;
+    if (svr->format[index]==STRFMT_RTCM3) {
+        svr->nav.vtec=svr->rtcm[index].nav.vtec;
+    }
 }
 /* update rtk server struct --------------------------------------------------*/
 static void update_svr(rtksvr_t *svr, int ret, obs_t *obs, nav_t *nav,

@@ -12,6 +12,12 @@ This is RTKLIB-EX-LINUX, a fork of RTKLIB optimized for low-cost GNSS receivers 
 - `sel_primary_freq()` and `sel_iflc_pair()` (`src/rtkcmn.c`) dynamically select available primary and ionosphere-free bands across `pntpos.c`, `rtkpos.c`, and `ppp.c` (supporting `B1C`-only BeiDou-3 and `E1/E5a/E6` Galileo without `E5b`).
 - `src/rcvraw.c` and `src/rcv/ublox.c` decode BDS-3 `B-CNAV1`/`B-CNAV2` (`Adot`/`ndot` applied in `eph2pos()`, merged `tgd[0..5]`), GPS/QZSS CNAV (MT30/MT33), Galileo E6-B C/NAV HAS pages, full E1-B I/NAV + 40-bit OSNMA hooks, and read-only `UBX-MON-RF` / `UBX-RXM-COR` telemetry, with the BDS GEO `+0.5`-cycle shift scoped strictly to legacy `B1I`/`B2I`.
 
+### Galileo HAS E6-B & Float HAS-PPP (Phase 2A + 2B)
+
+- `src/gal_has.c` implements a native GF(2^8) systematic Reed–Solomon `RS(255,32)` erasure decoder and MT1 Mask/Orbit/Clock/Code-Bias parser for Galileo E6-B HAS pages (`gal_has_decode_page()`), populating `raw->nav.ssr[]` cleanly (`ret == 10`).
+- Real-time `rtkrcv` (`src/rtksvr.c` `update_ssr()`) consumes live `raw->nav.ssr[]` updates from UBX E6-B streams, while `convbin -ssr <file>` (`src/convrnx.c`, `app/consapp/convbin/convbin.c`) exports decoded corrections as standard RTCM3 SSR (`1060`/`1059` GPS and `1243`/`1242` Galileo) for `rnx2rtkp` replay.
+- `src/ephemeris.c` (`satpos_ssr()` / `seleph()`) honors HAS `300 s` SSR validity intervals and enforces Galileo `I/NAV` (`code & (1<<9)`) when matching `ssr->iode` (avoiding ~50 cm `F/NAV`-vs-`I/NAV` BGD clock steps).
+
 ### Build System
 
 The project uses **CMake** as the primary build system with Qt for GUI applications and standalone makefiles for console apps.
@@ -30,7 +36,7 @@ sudo dpkg -i *.deb   # Install
 
 The library is built as a shared library (`librtklib.so`) and contains:
 
-- **Main processing**: `rtkcmn.c` (common), `rtkpos.c` (RTK positioning), `ppp.c`/`ppp_ar.c` (PPP), `solution.c` (solution engine), `pntpos.c` (position calculations)
+- **Main processing**: `rtkcmn.c` (common), `rtkpos.c` (RTK positioning), `ppp.c`/`ppp_ar.c` (PPP), `gal_has.c` (Galileo HAS E6-B RS(255,32) decoder), `solution.c` (solution engine), `pntpos.c` (position calculations)
 - **Message formats**: `rtcm3.c`/`rtcm3e.c` (RTCM3/3E), `rtcm2.c` (RTCM2), `rinex.c` (RINEX), `ionex.c` (IONEX), `tle.c` (TLE)
 - **Receiver drivers** (`src/rcv/`): `ublox.c`, `septentrio.c`, `novatel.c`, `javad.c`, `crescent.c`, `swiftnav.c`, `skytraq.c`, `rt17.c`, `tersus.c`, `unicore.c`, `binex.c`, `nvs.c`
 - **Geographic utilities**: `datum.c` (coordinate transformations), `geoid.c` (geoid heights), `tides.c` (tide models), `sofa.c` (SOFA astronomy library)

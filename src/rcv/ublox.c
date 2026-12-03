@@ -1128,7 +1128,7 @@ static int decode_gal_cnav(raw_t *raw, int sat, int off)
         raw->gal_has.page[i]=(uint8_t)getbitu(buff,38+8*i,8);
     }
     raw->has_page_cnt++;
-    return 0;
+    return gal_has_decode_page(raw);
 }
 /* merge BDS ephemeris and preserve D1/B-CNAV1/B-CNAV2 TGD/ISC slots ---------*/
 static int merge_bds_eph(raw_t *raw, int sat, eph_t *eph)

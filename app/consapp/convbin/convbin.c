@@ -147,6 +147,7 @@ static const char *help[]={
 "     -b cfile     output RINEX CNAV file",
 "     -i ifile     output RINEX INAV file",
 "     -s sfile     output SBAS message file",
+"     -ssr file    output decoded HAS RTCM3 SSR stream file",
 "     -trace level output trace level [off]",
 "",
 " If any output file specified, default output files (<file>.obs,",
@@ -309,6 +310,17 @@ static int convbin(int format, rnxopt_t *opt, const char *ifile, char **file,
     if (*ofile[6]) fprintf(stderr,"->rinex cnav: %s\n",ofile[6]);
     if (*ofile[7]) fprintf(stderr,"->rinex inav: %s\n",ofile[7]);
     if (*ofile[8]) fprintf(stderr,"->sbas log  : %s\n",ofile[8]);
+    if (opt->ssrfile[0]) {
+        if (*dir) {
+            char tmp_ssr[2048];
+            if ((p=strrchr(opt->ssrfile,RTKLIB_FILEPATHSEP))) strcpy(work,p+1);
+            else strcpy(work,opt->ssrfile);
+            snprintf(tmp_ssr,sizeof(tmp_ssr),"%s%c%s",dir,RTKLIB_FILEPATHSEP,work);
+            strncpy(opt->ssrfile,tmp_ssr,sizeof(opt->ssrfile)-1);
+            opt->ssrfile[sizeof(opt->ssrfile)-1]='\0';
+        }
+        fprintf(stderr,"->rtcm3 ssr : %s\n",opt->ssrfile);
+    }
     
     if (!convrnx(format,opt,ifile,ofile)) {
         fprintf(stderr,"\n");
@@ -589,6 +601,10 @@ static int cmdopts(int argc, char **argv, rnxopt_t *opt, char **ifile,
         else if (!strcmp(argv[i],"-b" )&&i+1<argc) ofile[6]=argv[++i];
         else if (!strcmp(argv[i],"-i" )&&i+1<argc) ofile[7]=argv[++i];
         else if (!strcmp(argv[i],"-s" )&&i+1<argc) ofile[8]=argv[++i];
+        else if (!strcmp(argv[i],"-ssr")&&i+1<argc) {
+            strncpy(opt->ssrfile,argv[++i],sizeof(opt->ssrfile)-1);
+            opt->ssrfile[sizeof(opt->ssrfile)-1]='\0';
+        }
         else if (!strcmp(argv[i],"-trace" )&&i+1<argc) {
             *trace=atoi(argv[++i]);
         }

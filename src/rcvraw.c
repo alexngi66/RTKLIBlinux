@@ -1578,6 +1578,9 @@ extern int init_raw(raw_t *raw, int format)
     raw->rcv_data =NULL;
     memset(&raw->gal_has,0,sizeof(raw->gal_has));
     raw->has_page_cnt=0;
+    raw->gal_has_ctx=NULL;
+    raw->has_msg_cnt=0;
+    memset(raw->nav.ssr,0,sizeof(raw->nav.ssr));
     memset(&raw->gal_osnma,0,sizeof(raw->gal_osnma));
     raw->osnma_frame_cnt=0;
     memset(&raw->rf_mon,0,sizeof(raw->rf_mon));
@@ -1655,6 +1658,8 @@ extern void free_raw(raw_t *raw)
         case STRFMT_RT17: free_rt17(raw); break;
         case STRFMT_SEPT: free_sbf(raw); break;
     }
+    gal_has_free(raw->gal_has_ctx);
+    raw->gal_has_ctx=NULL;
     raw->rcv_data=NULL;
 }
 /* input receiver raw data from stream -----------------------------------------

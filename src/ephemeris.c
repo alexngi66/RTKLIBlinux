@@ -456,6 +456,7 @@ static eph_t *seleph(gtime_t time, int sat, int iode, const nav_t *nav)
         if (iode>=0&&nav->eph[i].iode!=iode) continue;
         if (sys==SYS_GAL) {
             sel=getseleph(SYS_GAL);
+            if (iode>=0&&sel==0) sel=1; /* SSR (e.g. Galileo HAS) references I/NAV */
             if (sel==1&&!(nav->eph[i].code&(1<<9))) continue; /* I/NAV */
             if (sel==2&&!(nav->eph[i].code&(1<<8))) continue; /* F/NAV */
             if (timediff(nav->eph[i].toe,time)>=0.0) continue; /* AOD<=0 */
@@ -656,7 +657,9 @@ static int satpos_ssr(gtime_t time, gtime_t teph, int sat, const nav_t *nav,
     t3=timediff(time,ssr->t0[2]);
 
     /* ssr orbit and clock correction (ref [4]) */
-    if (fabs(t1)>MAXAGESSR||fabs(t2)>MAXAGESSR) {
+    double maxage_o=(ssr->udi[0]>MAXAGESSR&&ssr->udi[0]<=300.0)?ssr->udi[0]:MAXAGESSR;
+    double maxage_c=(ssr->udi[1]>MAXAGESSR&&ssr->udi[1]<=300.0)?ssr->udi[1]:MAXAGESSR;
+    if (fabs(t1)>maxage_o||fabs(t2)>maxage_c) {
         trace(2,"age of ssr error: %s sat=%2d t=%.0f %.0f\n",time2str(time,tstr,0),
               sat,t1,t2);
         *svh=-1;

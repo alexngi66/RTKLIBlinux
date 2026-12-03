@@ -96,3 +96,8 @@ ALL-BAND MULTI-GNSS & u-blox ZED-X20P SUPPORT (Phase 1):
 - Canonical 6-band frequency architecture (NFREQ=6, MAXPRNCMP=63, pos1-frequency=all, plus L7/L8 SNR masks and stats-eratio7/8) preserving simultaneous legacy and modern bands (e.g., BeiDou B1I and B1C) without slot collision.
 - Observation-driven band selection (sel_primary_freq(), sel_iflc_pair(), and per-signal BDS group delays) across pntpos, rtkpos, and ppp for BeiDou-3 B1C-only (B1C/B2a/B3I), Galileo E1/E5a/E6 (without E5b), GPS L1/L2C/L5/L1C, and GLONASS G1/G2.
 - u-blox ZED-X20P UBX-RXM-SFRBX decoders for BDS-3 B-CNAV1 (B1C) & B-CNAV2 (B2a) with Adot/ndot orbit propagation and merged tgd[0..5], Galileo E6-B C/NAV HAS pages (CRC-24Q), full Galileo E1-B I/NAV words + 40-bit OSNMA hook, and GPS/QZSS CNAV (MT30/MT33); scoped BDS GEO +0.5-cycle shift to legacy B1I/B2I only; and read-only UBX-MON-RF / UBX-RXM-COR telemetry.
+
+GALILEO HAS E6-B & FLOAT HAS-PPP (Phase 2A + 2B):
+- Native GF(2^8) systematic Reed-Solomon RS(255,32) Galileo E6-B HAS MT1 decoder (src/gal_has.c) for GPS + Galileo orbit, clock (full-set and sub-set), and signal code bias corrections.
+- Real-time SSR ingestion in rtkrcv (update_ssr() in src/rtksvr.c) alongside standard RTCM3 SSR streams, and offline RTCM3 SSR export via convbin -ssr <file> (MT 1060/1059 GPS and 1243/1242 Galileo in src/convrnx.c) for native rnx2rtkp PPP replay.
+- HAS 300 s validity interval support and automatic Galileo I/NAV ephemeris selection when matching SSR IODnav in satpos_ssr()/seleph() (src/ephemeris.c), eliminating F/NAV-vs-I/NAV BGD clock steps.

@@ -60,13 +60,17 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 
 ## 4. Galileo HAS (High Accuracy Service) Integration
 
-**Current gap:**
-- No Galileo HAS (E6-B C/NAV) decoder or SSR correction support for HAS exists in `src/`.
-- Unlike SBAS (`EPHOPT_SBAS`, `IONOOPT_SBAS`), there is no HAS orbit/clock/code-bias/phase-bias path for SPP, RTK, or PPP.
+**Implemented in Phase 2A + 2B (`src/gal_has.c`, `src/ephemeris.c`, `src/rtksvr.c`, `src/convrnx.c`):**
+- Native `GF(2^8)` systematic `RS(255,32)` E6-B C/NAV decoder & MT1 Mask/Orbit/Clock/Code-Bias parser populating `nav->ssr[]` (`gal_has.c`).
+- Live SSR ingestion in `rtkrcv` (`rtksvr.c`), offline RTCM3 SSR (`1060`/`1059`/`1243`/`1242`) export via `convbin -ssr`, `300 s` HAS validity handling, and automatic Galileo `I/NAV` (`IODnav`) matching in `satpos_ssr()` / `seleph()`.
 
-**Ideas:**
-- **HAS C/NAV decoding & SSR mapping:** Decode Galileo E6-B C/NAV pages (or ingest HAS corrections via RTCM/SSR or receiver raw messages) into `nav->ssr[]` (orbit, clock, code/phase biases).
+**Remaining gaps (Phase 2C + 2D):**
+- Unlike SBAS (`EPHOPT_SBAS`, `IONOOPT_SBAS`), `pntpos` does not yet apply HAS corrections for tight SPP initialization.
+- `ionvtec()` and an SBAS/EGNOS/WAAS coarse ionospheric grid prior are not yet wired into `ppp.c`, `ND(opt)` handles only 1 receiver DCB state, `ppp_ar.c` is still a stub, and no RTK base-outage fallback to HAS-PPP exists yet.
+
+**Ideas (Phase 2C + 2D):**
 - **Improved SPP / initialization (`pntpos`):** Apply HAS orbit, clock, and code bias corrections to tighten the initial rover/base position estimate and reduce `posvar` earlier for faster AR gating.
+- **SBAS + VTEC ionospheric prior & multi-band PPP-AR:** Wire `ionvtec()` plus SBAS/EGNOS/WAAS coarse ionospheric grid priors into `ppp.c`, expand `ND(opt)` IFBs, and implement EWL/WL/NL fixing in `ppp_ar.c`.
 - **Long-baseline RTK & outage fallback:**
   - On medium/long baselines, accurate HAS orbits reduce residual orbital errors in `ddres()`.
   - During base-station data outages (`nr == 0` or `age > maxtdiff`), fall back smoothly to HAS-aided PPP (`ppp.c`) instead of dropping to standalone SPP.

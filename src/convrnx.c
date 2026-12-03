@@ -1234,6 +1234,55 @@ static void convsbs(FILE **ofp, rnxopt_t *opt, strfile_t *str, int *n,
         }
     }
 }
+/* encode SSR corrections as RTCM3 messages --------------------------------*/
+static int convssr(FILE *fp, rtcm_t *rtcm, raw_t *raw)
+{
+    gtime_t t_latest={0};
+    int i,ngps=0,ngal=0,nb=0;
+
+    if (!fp) return 0;
+    for (i=0;i<MAXSAT;i++) {
+        ssr_t *s=&raw->nav.ssr[i];
+        int sys=satsys(i+1,NULL);
+        if (!s->update||!s->t0[0].time||!s->t0[1].time||s->iod[0]!=s->iod[1]) {
+            continue;
+        }
+        if (sys!=SYS_GPS&&sys!=SYS_GAL) continue;
+        rtcm->ssr[i]=*s;
+        rtcm->ssr[i].iod[4]=s->iod[0];
+        rtcm->ssr[i].udi[4]=s->udi[0];
+        rtcm->ssr[i].update=1;
+        s->update=0;
+        if (timediff(s->t0[1],t_latest)>0.0) t_latest=s->t0[1];
+        if (sys==SYS_GPS) ngps++;
+        else              ngal++;
+    }
+    if (!ngps&&!ngal) return 0;
+    rtcm->time=t_latest;
+
+    if (ngps>0) {
+        if (gen_rtcm3(rtcm,1060,0,1)&&rtcm->nbyte>0) {
+            fwrite(rtcm->buff,1,rtcm->nbyte,fp);
+            nb+=rtcm->nbyte;
+        }
+        if (gen_rtcm3(rtcm,1059,0,ngal>0?1:0)&&rtcm->nbyte>0) {
+            fwrite(rtcm->buff,1,rtcm->nbyte,fp);
+            nb+=rtcm->nbyte;
+        }
+    }
+    if (ngal>0) {
+        if (gen_rtcm3(rtcm,1243,0,1)&&rtcm->nbyte>0) {
+            fwrite(rtcm->buff,1,rtcm->nbyte,fp);
+            nb+=rtcm->nbyte;
+        }
+        if (gen_rtcm3(rtcm,1242,0,0)&&rtcm->nbyte>0) {
+            fwrite(rtcm->buff,1,rtcm->nbyte,fp);
+            nb+=rtcm->nbyte;
+        }
+    }
+    for (i=0;i<MAXSAT;i++) rtcm->ssr[i].update=0;
+    return nb;
+}
 /* set approx position in RINEX options --------------------------------------*/
 static void setopt_apppos(strfile_t *str, rnxopt_t *opt)
 {
@@ -1349,6 +1398,20 @@ static int convrnx_s(int sess, int format, rnxopt_t *opt, const char *file,
         free_strfile(str);
         return 0;
     }
+    FILE *fp_ssr=NULL;
+    rtcm_t rtcm_ssr={0};
+    int ssr_bytes=0;
+    if (opt->ssrfile[0]) {
+        if (!init_rtcm(&rtcm_ssr)) {
+            closefile(ofp,opt,str->nav);
+            for (i=0;i<MAXEXFILE;i++) free(epath[i]);
+            free_strfile(str);
+            return 0;
+        }
+        if (!(fp_ssr=fopen(opt->ssrfile,"wb"))) {
+            showmsg("open error: %s",opt->ssrfile);
+        }
+    }
     str->time=str->tstart;
     
     // Reinitialize the input state. Don't want decoding state from the
@@ -1407,6 +1470,7 @@ static int convrnx_s(int sess, int format, rnxopt_t *opt, const char *file,
                 case  1: convobs(ofp,opt,str,n,tend,&staid); break;
                 case  2: convnav(ofp,opt,str,n); break;
                 case  3: convsbs(ofp,opt,str,n,tend+1); break;
+                case 10: if (fp_ssr) ssr_bytes+=convssr(fp_ssr,&rtcm_ssr,&str->raw); break;
                 case -1: n[NOUTFILE]++; break; /* error */
             }
             /* set approx position in rinex option */
@@ -1419,6 +1483,13 @@ static int convrnx_s(int sess, int format, rnxopt_t *opt, const char *file,
     }
     /* close output files */
     closefile(ofp,opt,str->nav);
+    if (fp_ssr) {
+        fclose(fp_ssr);
+        if (ssr_bytes<=0) remove(opt->ssrfile);
+    }
+    if (opt->ssrfile[0]) {
+        free_rtcm(&rtcm_ssr);
+    }
     
     /* remove empty output files */
     for (i=0;i<NOUTFILE;i++) {

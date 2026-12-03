@@ -1187,6 +1187,7 @@ typedef struct {        /* RINEX options type */
     char tobs[RNX_NUMSYS][MAXOBSTYPE][4]; /* obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
     double shift[RNX_NUMSYS][MAXOBSTYPE]; /* phase shift (cyc) {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
     int nobs[RNX_NUMSYS]; /* number of obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
+    char ssrfile[1024]; /* output RTCM3 SSR file path (empty: none) */
 } rnxopt_t;
 
 typedef struct {        /* satellite status type */
@@ -1320,6 +1321,8 @@ typedef struct {        /* receiver raw data control type */
     void *rcv_data;     /* receiver dependent data */
     gal_has_page_t gal_has;       /* latest verified Galileo E6-B HAS page */
     uint32_t has_page_cnt;        /* total CRC-valid E6-B HAS pages */
+    void *gal_has_ctx;            /* Galileo HAS RS decoder context */
+    uint32_t has_msg_cnt;         /* total RS-decoded HAS messages */
     gal_inav_osnma_t gal_osnma;   /* latest verified Galileo E1-B I/NAV + OSNMA */
     uint32_t osnma_frame_cnt;     /* total CRC-valid E1-B I/NAV frames */
     rcv_rf_mon_t rf_mon;          /* latest RF monitor telemetry */
@@ -1766,6 +1769,8 @@ EXPORT int decode_bds_bcnav2(const uint8_t *buff, int prn, gtime_t time,
                              eph_t *eph);
 EXPORT int decode_gps_cnav(const uint8_t *buff, int sat, gtime_t time,
                            eph_t *eph, double *ion, double *utc);
+EXPORT void gal_has_free(void *ctx);
+EXPORT int  gal_has_decode_page(raw_t *raw);
 
 EXPORT int init_raw   (raw_t *raw, int format);
 EXPORT void free_raw  (raw_t *raw);
