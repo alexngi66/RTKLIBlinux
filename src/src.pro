@@ -43,6 +43,7 @@ SOURCES += rtkcmn.c \
     datum.c \
     download.c \
     ephemeris.c \
+    gal_has.c \
     geoid.c \
     gis.c \
     ionex.c \
