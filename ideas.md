@@ -1,10 +1,10 @@
 # RTK Algorithm Improvement Ideas
 
-Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `src/lambda.c`, `src/rtklib.h`) for future discussion and implementation.
+Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `src/lambda.c`, `src/ppp.c`, `src/rtklib.h`). All 11 tracks below are mapped into the adjusted **8-phase roadmap** in [`plans/RTKLIB_Major_Upgrade_Plan.md`](plans/RTKLIB_Major_Upgrade_Plan.md) (Phases 1–3 completed; Phases 4–8 active/planned).
 
 ---
 
-## 1. Constellation, Signal, and Satellite Quality Weighting
+## 1. Constellation, Signal, and Satellite Quality Weighting *(Target: Phase 4B & Phase 5A)*
 
 **Current gap:**
 - `EFACT_GPS`, `EFACT_GAL`, `EFACT_QZS`, and `EFACT_CMP` are all `1.0` in `src/rtklib.h`. Only GLONASS/IRNSS (`1.5`) and SBAS (`3.0`) are downweighted.
@@ -14,14 +14,14 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 - Reference satellite selection in `ddres()` only considers highest elevation (among non-slipping satellites), ignoring SNR, `Lstd`/`Pstd`, lock count, or rejection history.
 
 **Ideas:**
-- **Signal/constellation-specific noise factors:** Differentiate constellations and signal modulations (e.g., Galileo E1/E5a/E5b, GPS L1 C/A vs. L2C/L5, BeiDou-3 MEO vs. GEO/IGSO) in `varerr()` rather than a single flat `EFACT = 1.0`.
-- **Include ephemeris URA (`var[i]`) in `varerr()`:** Scale or include broadcast ephemeris uncertainty (weighted by baseline length if appropriate) instead of ignoring it after `satexclude()`.
-- **Robust adaptive weighting (M-estimation / IGG-III):** Smoothly inflate measurement variance `R` for satellites with elevated standardized residuals instead of binary accept/reject.
-- **Quality-aware DD reference satellite selection:** Rank candidate reference satellites by a composite score (elevation, rover/base SNR, lock count, `Lstd`/`Pstd`, absence of half-cycle/slip/rejection flags) rather than elevation alone.
+- **Signal/constellation-specific noise factors *(Phase 4B)*:** Differentiate constellations and signal modulations (e.g., Galileo E1/E5a/E5b, GPS L1 C/A vs. L2C/L5, BeiDou-3 MEO vs. GEO/IGSO) in `varerr()` rather than a single flat `EFACT = 1.0`.
+- **Include ephemeris URA (`var[i]`) in `varerr()` *(Phase 4B)*:** Scale or include broadcast ephemeris uncertainty (weighted by baseline length if appropriate) instead of ignoring it after `satexclude()`.
+- **Robust adaptive weighting (M-estimation / IGG-III) *(Phase 5A — shared across RTK/PPP/SPP)*:** Smoothly inflate measurement variance `R` for satellites with elevated standardized residuals instead of binary accept/reject.
+- **Quality-aware DD reference satellite selection *(Phase 4B)*:** Rank candidate reference satellites by a composite score (elevation, rover/base SNR, lock count, `Lstd`/`Pstd`, absence of half-cycle/slip/rejection flags, hardware tier) rather than elevation alone.
 
 ---
 
-## 2. Open-Sky vs. Obstructed Environment Detection & Adaptive Tuning
+## 2. Open-Sky vs. Obstructed Environment Detection & Adaptive Tuning *(Target: Phase 5B)*
 
 **Current gap:**
 - No environment classification exists; all masks (`elmin`, `elmaskar`, `snrmask`), `eratio`, process noise (`prn`), `maxinno`, and AR/hold parameters are static.
@@ -40,12 +40,12 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 
 ---
 
-## 3. Multi-Subset Solution Cross-Validation (Solution Separation)
+## 3. Multi-Subset Solution Cross-Validation (Solution Separation) *(Phase 3 Done; Remaining: Phase 5C)*
 
 **Status (Partially Implemented in Phase 3 — `src/rtkpos.c`):**
 - `valpos()` now enforces fixed-solution carrier residual (`> 4.5 cm` & `> thres * σ`) and normalized fixed-vs-float chi-square checks (returning `0` on failure).
 - `subset_sep_check()` cross-validates `GPS+QZSS` vs `Galileo+BeiDou` ambiguity subsets (`8 cm` horizontal / `15 cm` vertical threshold) before accepting initial/un-held or borderline fixes.
-- Remaining extensions for future work (Phase 4): azimuth-balanced interleaved subset checks when single constellations dominate (`< 3` pairs in a split group), Mahalanobis chi-square consistency scaling by `Q_A + Q_B`, and targeted FDE / partial AR feedback from subset disagreements.
+- Remaining extensions scheduled in **Phase 5C**: Leave-Primary-Reference-Out (LRO), azimuth-balanced interleaved disjoint-sky subset checks when single constellations dominate (`< 3` pairs in a split group), Mahalanobis chi-square consistency scaling by `Q_A + Q_B`, and targeted FDE / partial AR feedback from subset disagreements.
 
 **Ideas:**
 - **Leave-Primary-Reference-Out (LRO) cross-check (against reference-satellite faults):**
@@ -62,13 +62,13 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 
 ---
 
-## 4. Galileo HAS (High Accuracy Service) Integration
+## 4. Galileo HAS (High Accuracy Service) Integration *(Phase 2A–2D Done; Remaining: Phase 6B & 6C)*
 
 **Implemented in Phase 2A–2D (`src/gal_has.c`, `src/ephemeris.c`, `src/rtksvr.c`, `src/convrnx.c`, `src/ppp.c`, `src/ppp_ar.c`, `src/rtkpos.c`):**
 - Native `GF(2^8)` systematic `RS(255,32)` E6-B C/NAV decoder & MT1 Mask/Orbit/Clock/Code-Bias parser populating `nav->ssr[]` (`gal_has.c`), live SSR ingestion in `rtkrcv` (`rtksvr.c`), `convbin -ssr` RTCM3 export (`convrnx.c`), `300 s` HAS validity, and Galileo `I/NAV` matching (`ephemeris.c`).
 - Hierarchical `ionvtec()` -> `sbsioncorr()` (SBAS/EGNOS/WAAS) -> `iontec()` -> Klobuchar initialization in `ppp.c`, anchored per-(constellation, frequency) IFBs (`ND(opt)`), EWL/WL/NL `ppp_ar.c` (`pbias`-gated with `-AR_NOPBIAS` opt-in), and automatic RTK-to-HAS-PPP base-outage fallback (`rtkpos.c`).
 
-**Remaining gaps & future ideas (post-Phase 2):**
+**Remaining gaps & future ideas (scheduled in Phase 6B / 6C):**
 - **Improved SPP / initialization (`pntpos`):** Unlike SBAS (`EPHOPT_SBAS`, `IONOOPT_SBAS`), `pntpos()` does not yet apply HAS orbit, clock, and code bias corrections for tighter standalone initialization.
 - **Ongoing Soft Ionospheric Constraint for Uncombined `est-stec` PPP (`src/ppp.c`):**
   - *Problem:* Currently `est-stec` uses `ionvtec()` / `sbsioncorr()` only for one-shot initialization, so float `est-stec` converges more slowly than `IFLC` under HAS SL1 (`cbias`-only). However, naively adding an absolute `sbsioncorr()` / `ionvtec()` pseudo-measurement every epoch causes two issues: (1) uncombined `II(sat)` absorbs the receiver's 1–5 m hardware DCB (`L1–L2` / `E1–E5a`) while EGNOS/VTEC reflects only the pure physical ionosphere, leaking bias into height/clock/ambiguities; and (2) time-correlated 1 m EGNOS/VTEC errors applied at 1 Hz cause the EKF to over-average (`√N`) and override mm-level dual-frequency carrier phase in steady state.
@@ -77,7 +77,7 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 
 ---
 
-## 5. Long-Baseline Performance Tweaks
+## 5. Long-Baseline Performance Tweaks *(Target: Phase 4B [URA] & Phase 6C [Atmo + WL/NL AR])*
 
 **Current gap:**
 - `IONOOPT_EST` attempts direct L1/L2/L5 fixing in `resamb_LAMBDA()`, while `IONOOPT_IFLC` is float-only (no integer AR).
@@ -98,7 +98,7 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 
 ---
 
-## 6. Receiver Quality Control (QC) & Benchmarking Toolkit
+## 6. Receiver Quality Control (QC) & Benchmarking Toolkit *(Target: Phase 4A [Core Harness/QC] & Phase 8 [Unicore Parity])*
 
 **Current gap:**
 - No built-in TEQC/Anubis-style raw observable quality control exists in RTKLIB (code multipath `MP`, cycle-slip and `LLI_HALFC` rates, C/N0-vs-elevation curves, tracking completeness, clock jumps, or empirical vs. reported `Pstd`/`Lstd` calibration).
@@ -119,12 +119,12 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 - **Unified Benchmark & False-Fix Scoring Suite (`util/bench/`):**
   - Replace hardcoded scripts with a CLI scorer supporting static truth, kinematic reference CSV/POS, and dual-receiver rigid-bar baseline length (`||r_1 - r_2|| = L_0`), plus onboard-PVT-to-`.pos` converters (`UBX-NAV-PVT`, `BESTNAVB`/`PPPNAVB`) for 2×2 evaluation (onboard engine vs. RTKLIB).
   - Score Fix %, False-Fix % (at 5 cm, 10 cm, 50 cm), TTFF / post-outage re-fix distributions, and 3D/ENU error CDFs (50%/95%/99%), merging `obs_qc` metrics into side-by-side HTML/Markdown comparison reports.
-- **Driver Parity & Multi-Receiver Readiness (`src/rtklib.h`, `src/rcv/ublox.c`, `src/rcv/unicore.c`):**
-  - *[Done for core/u-blox in Phase 1; Unicore still pending]* Restore `MAXPRNCMP = 63`, support `NFREQ = 6`, fix `unicore.c` half-cycle/`checkpri`/`decode_galephb`/`ID_BD3EPH` gaps, and validate `Pstd`/`Lstd` scaling across drivers. Useful immediately for ZED-X20P tuning and public multi-receiver datasets (e.g., PPC-Dataset, UrbanNav), and ready for future hardware comparisons (e.g., Unicore UM980 on a shared-antenna RF splitter).
+- **Driver Parity & Multi-Receiver Readiness (`src/rtklib.h`, `src/rcv/ublox.c`, `src/rcv/unicore.c`) *(Phase 8 — Optional)*:**
+  - *[Done for core/u-blox in Phase 1; Unicore deferred to Phase 8]* Restore `MAXPRNCMP = 63`, support `NFREQ = 6`, fix `unicore.c` half-cycle/`checkpri`/`decode_galephb`/`ID_BD3EPH` gaps, and validate `Pstd`/`Lstd` scaling across drivers. Useful immediately for ZED-X20P tuning and public multi-receiver datasets (e.g., PPC-Dataset, UrbanNav), and ready for future hardware comparisons (e.g., Unicore UM980 on a shared-antenna RF splitter).
 
 ---
 
-## 7. L5-Only Acquisition & Positioning (`L5 / E5a / B2a` at 1176.45 MHz)
+## 7. L5-Only Acquisition & Positioning (`L5 / E5a / B2a` at 1176.45 MHz) *(Phase 1 Done; Remaining: Phase 7A & Phase 5B [Urban IS-DD])*
 
 **Current gap:**
 - Single-frequency SPP (`src/pntpos.c`), RTK (`src/rtkpos.c`), and PPP (`src/ppp.c`) now support dynamic primary-band selection (`sel_primary_freq()` added in Phase 1, removing hardcoded `slot 0` assumptions), though explicit `L5-only` user mode selection (`L5`/`E5a`/`B2a`) still needs a dedicated runtime frequency option.
@@ -139,20 +139,20 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 
 ---
 
-## 8. One-Shot (Stateless) Independent Hold Validation (Future Phase)
+## 8. One-Shot (Stateless) Independent Hold Validation *(Target: Phase 5C)*
 
 **Current gap:**
 - Phase 3's `holdamb()` watchdog (`valpos()` + `flush_holdamb()` in `src/rtkpos.c`) monitors residuals generated inside the same EKF that holds the fixed ambiguities; a wrongly held integer can still pull the EKF's own state slightly so residuals stay muted for several epochs.
 
 **Ideas (Memoryless, EKF-Independent Hold Validators to Trigger `flush_holdamb()`):**
 - **One-shot wideband code DGNSS check:** Solve a stateless single-epoch weighted least-squares DD pseudorange solution (or evaluate held `xa` directly against single-epoch DD code residuals) prioritizing wideband, multipath-resistant signals (`GPS L5`, `Galileo E5a`/`E6`, `BDS-3 B2a`/`B3I`) rather than noisy L1 C/A; immediately flush `holdamb()` if the held position disagrees beyond a `> 3σ` code bound (~0.5–1.5 m).
-- **One-shot multi-band EWL / Widelane carrier fix:** Combine ZED-X20P multi-frequency carrier/code observables within a single epoch (`L2C–L5`, `E5a–E6`, `B2a–B3I` Extra-Widelane and `L1–L2C`, `E1–E5a`, `B1C–B2a` Widelane) to resolve a memoryless ~5–15 cm check position using third-frequency bands rather than the narrowlane ambiguities held in the EKF, catching decimeter (~15–50 cm) false holds in one shot.
+- **One-shot multi-band EWL / Widelane carrier fix:** Combine ZED-X20P multi-frequency carrier/code observables within a single epoch (`L2C–L5`, `E5a–E6`, `B2a–B3I` Extra-Widelane and `L1–L2C`, `E1–E5a`, `B1C–B2a` Widelane) to resolve a memoryless ~5–15 cm check position using third-frequency bands rather than the narrowlane ambiguities held in the EKF, catching decimeter (~15–50 cm) false holds in one shot (reusing Phase 5A's shared EWL/WL helper).
 - **Single-epoch instantaneous disjoint subset fix:** Run stateless (`ARMODE_INST`-style) integer AR on a disjoint constellation or frequency subset (e.g., validating a GPS+BDS hold with a fresh 1-epoch Galileo `E1+E5a+E6` fix, or an L1/L2 hold with `L5/E5a/B2a + E6/B3I`) when sky visibility permits, giving a zero-history ~5–10 cm consistency check.
-- **Ambiguity-free TDCP / Doppler displacement check (adjacent-epoch):** Compare held trajectory displacement `r_held(t) - r_held(t-1)` against Time-Differenced Carrier Phase (`Δφ`, which cancels integer ambiguities completely) and Doppler velocity `v(t)` to expose slow false-hold drift (~10–30 cm over seconds as satellite geometry rotates) without relying on any ambiguity state—pairing naturally with Phase 4's `udpos()` TDCP integration.
+- **Ambiguity-free TDCP / Doppler displacement check (adjacent-epoch):** Compare held trajectory displacement `r_held(t) - r_held(t-1)` against Time-Differenced Carrier Phase (`Δφ`, which cancels integer ambiguities completely) and Doppler velocity `v(t)` to expose slow false-hold drift (~10–30 cm over seconds as satellite geometry rotates) without relying on any ambiguity state—reusing Phase 5A's shared TDCP module.
 
 ---
 
-## 9. Per-Satellite Hardware, Clock & Orbit-Class Modeling (Future Phase)
+## 9. Per-Satellite Hardware, Clock & Orbit-Class Modeling *(Target: Phase 4B)*
 
 **Current gap:**
 - Weighting, SSR age inflation, reference-satellite selection, and ambiguity resolution treat all satellites within a constellation identically (no distinction between satellite blocks, clock payloads, or `GEO`/`IGSO`/`MEO` orbit classes).
@@ -167,6 +167,54 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 1. **ANTEX metadata (`igs20.atx`):** Resolve active satellite block/type strings (`BLOCK IIIA`, `BLOCK IIF`, `GALILEO-1/2`, `BEIDOU-3M/3G`, etc.) by PRN and epoch date from `pcvs_t`.
 2. **Broadcast / SSR health & accuracy indices (`URA` / `SISA`):** Track real-time orbit/clock degradation and clock switches (e.g., PHM → RAFS).
 3. **Online empirical residual monitoring:** Continuously inflate per-SV variance when individual post-fit innovations exceed peer satellites, and apply the combined hardware/quality score to `varerr()`, SSR age scaling, DD/BS reference-satellite ranking, and Partial-AR prioritization.
+
+---
+
+## 10. Pass-to-Pass Smoothing (GLIDE-Style) & Hybrid HAS-PPP Continuity *(Target: Phase 6B)*
+
+**Current gap:**
+- Standalone `pntpos()` is unsmoothed (epoch-to-epoch pseudorange noise causes 0.5–2 m jumps), while `PPP-Kinematic` resets slipped ambiguities immediately and cannot leverage constellations absent from Galileo HAS SL1 (`BDS-3`, `GLONASS`) when half the sky is obstructed by trees at field headlands.
+
+**Ideas (Closing the Gaps Between Global HAS SL1 PPP and Commercial 4-Constellation GLIDE):**
+- **Standalone Multi-Frequency Pass-to-Pass Mode (Zero Corrections):** Add an agricultural relative-carrier mode (analogous to NovAtel GLIDE) using divergence-free / `IFLC` carrier smoothing, jump-free bias initialization for newly acquired satellites, elevation/SNR exit tapering, and explicit broadcast ephemeris (`IODE`/`IODnav`) step absorption into the satellite's float state.
+- **Hybrid 4-Constellation TDCP Bridging for HAS-PPP:** Keep absolute / low-drift PPP anchored on HAS-corrected `GPS + Galileo` (global E6-B SL1), while feeding **uncorrected `BeiDou-3` (and optional `GLONASS`) Time-Differenced Carrier Phase (`Δφ`) displacement constraints** into the kinematic trajectory propagation—preserving full 4-constellation geometry across tree-lined headlands even though HAS only corrects two constellations.
+- **Step-Free Headland & Cycle-Slip Continuity:** Pair HAS-PPP (`src/ppp.c`) with Phase 5A's shared TDCP displacement propagation, 3-band cycle-slip repair (preventing unnecessary ambiguity resets on brief foliage fades), and IGG-III robust outlier weighting so the global sub-half-meter HAS solution matches or beats commercial GLIDE pass-to-pass smoothness worldwide with zero subscription cost.
+
+---
+
+## 11. Graceful RTCM/SSR Outage Coasting & Seamless RTK ↔ SSR Datum Alignment *(Target: Phase 6A)*
+
+**Current gap:**
+- RTCM outages currently hit binary cliffs: classic RTK base observations time out cleanly at `pos2-maxage` (`30 s`), SSR high-rate clocks drop at `10 s`, and SSR orbits/clocks hard-fail at `90 s` (or `300 s` when `udi <= 300 s`), discarding slowly varying atmospheric/orbit information abruptly.
+- Furthermore, regional European RTK networks/VRS operate in **ETRF2000/2014** while Galileo HAS / IGS SSR operates in **GTRF / ITRF2020** (~0.8–0.9 m tectonic offset in Central Europe, already observed on `ZIM200CHE`), risking a step jump when `rtk_ppp_fallback()` switches between RTK and HAS-PPP unless aligned.
+
+**Ideas:**
+- **Component-wise Physics-Based Outage Coasting (Replacing Binary Cliffs):**
+  - **Troposphere & ionosphere (`15–30 min` / `5–15 min`):** Preserve ZWD and STEC/VTEC estimates across temporary cellular/radio dropouts with gentle time-proportional variance inflation rather than hard resets at `120` epochs or `30 s` base timeouts.
+  - **Orbits (`5–15 min`):** Coast velocity-extrapolated SSR/broadcast orbits smoothly beyond `90 s` using quadratic age-variance growth.
+  - **Clock-stability-weighted SSR coasting:** Scale extrapolated clock variance by satellite clock class and age (`σ²_clk(Δt) = σ₀² + q_clk(block)·Δt²`), automatically leaning on ultra-stable **Galileo FOC PHM** (~1–3 cm over 5–10 min) and **GPS Block III / BDS-3 MEO** while downweighting noisier older Rb/Cs clocks (`GLONASS-M`, older `IIR`/`IIF`)—tying directly into Section 9.
+- **Seamless RTK ↔ SSR Reference-Frame Alignment (Zero-Jump Datum Bridging):**
+  - **Real-time `Δr_frame` calibration:** While both RTK and SSR are available (or cleanly at entry into `rtk_ppp_fallback()`), continuously track the slow-varying local datum offset `Δr_frame = r_RTK − r_SSR` so HAS-PPP outage bridging outputs `r_SSR + Δr_frame` in the user's working RTK datum instead of jumping ~0.9 m into ITRF2020.
+  - **Standard Helmert transform option:** Support explicit 14-parameter ITRF↔ETRF frame transformation when target/base datum metadata is known.
+  - **Rate-limited smooth blending / slewing:** Whenever transitioning between RTK, coasted PPP, and re-acquired RTK (or updating `Δr_frame`), slew any residual datum/state discrepancy gently (e.g., mm/s rate limit or exponential washout) rather than applying an instantaneous position step, preserving swath/pass-to-pass continuity.
+
+---
+
+## 12. Low-Cost MEMS IMU Position-Only Aiding *(Target: Phase 8B — Hardware-Gated)*
+
+**Scope & constraint:**
+- Improve **position reliability and continuity** in RTK (`src/rtkpos.c`) and HAS-PPP / pass-to-pass (`src/ppp.c`) in partially obstructed environments using a low-cost 6-axis MEMS IMU, **without** outputting orientation or attempting long-term inertial dead reckoning (requires adding IMU hardware in a later phase).
+
+**Ideas:**
+- **Tier 1 — Orientation-Free Scalar Aiding (Zero Mounting Calibration):**
+  - **IMU-triggered ZUPT static locking:** Detect stationary intervals from short-window `|a|` (~1 g) and `|ω|` (~0) variance; collapse kinematic `udpos()` process noise to speed float convergence, raise RTK fix rate, stabilize HAS-PPP pauses, and immediately flag candidate RTK fixes/holds that shift > 2–3 cm while stationary.
+  - **Dynamic-regime `prn` scaling:** Modulate trajectory process noise from `| |a| − g |` and `|ω|` so the filter stays stiff against near-wall NLOS during smooth straight travel while relaxing automatically during turns or rough terrain.
+  - **Kinematic jerk / turn-rate sanity check:** Compare GNSS-implied acceleration/turn rate against scalar `| |a| − g |` and `|ω|` bounds to reject sudden near-wall multipath kicks and trigger `flush_holdamb()` as an RF-independent, memoryless validator.
+- **Tier 2 — Short-Window (0.5–3 s) Displacement Aiding (No Long-Term Dead Reckoning):**
+  - **Foliage cycle-slip repair & rapid re-fix:** Using gravity tilt + brief GNSS-velocity leveling, predict 0.5–2 s antenna displacement to ~2–5 cm across sudden canopy fades to constrain integer cycle-slip repair (±1 cycle across `L1/L2C/L5`, `E1/E5a/E6`, `B1C/B2a/B3I`) and shrink post-outage `Qb` for 1–2 epoch RTK/HAS-PPP re-fix.
+
+
+
 
 
 
