@@ -30,7 +30,11 @@ static int LD(int n, const double *Q, double *L, double *D)
     int i,j,k,info=0;
     double a,*A=mat(n,n);
     
-    memcpy(A,Q,sizeof(double)*n*n);
+    /* Symmetrize Q to eliminate upstream floating-point asymmetry drift in D/L */
+    for (i=0;i<n;i++) {
+        A[i+i*n]=Q[i+i*n];
+        for (j=0;j<i;j++) A[i+j*n]=A[j+i*n]=0.5*(Q[i+j*n]+Q[j+i*n]);
+    }
     for (i=n-1;i>=0;i--) {
         if ((D[i]=A[i+i*n])<=0.0) {info=-1; break;}
         a=sqrt(D[i]);
@@ -165,6 +169,55 @@ static int search(int n, int m, const double *L, const double *D,
     }
     return 0;
 }
+/* lambda/mlambda integer least-square estimation with BSR -------------------
+* integer least-square estimation. reduction is performed by lambda (ref.[1]),
+* and search by mlambda (ref.[2]). Optionally returns Teunissen's Bootstrapped
+* Success Rate (BSR) lower bound from the decorrelated conditional variances.
+* args   : int    n      I  number of float parameters
+*          int    m      I  number of fixed solutions
+*          double *a     I  float parameters (n x 1) (double-diff phase biases)
+*          double *Q     I  covariance matrix of float parameters (n x n)
+*          double *F     O  fixed solutions (n x m)
+*          double *s     O  sum of squared residuals of fixed solutions (1 x m)
+*          double *bsr   O  bootstrapped success rate lower bound (NULL: skip)
+* return : status (0:ok,other:error)
+* notes  : matrix stored by column-major order (fortran convention)
+*-----------------------------------------------------------------------------*/
+extern int lambda_ex(int n, int m, const double *a, const double *Q, double *F,
+                     double *s, double *bsr)
+{
+    int i,info;
+    double *L,*D,*Z,*z,*E;
+    
+    if (bsr) *bsr=0.0;
+    if (n<=0||m<=0) return -1;
+    L=zeros(n,n); D=mat(n,1); Z=eye(n); z=mat(n,1); E=mat(n,m);
+    
+    /* LD (lower diagonal) factorization (Q=L'*diag(D)*L) */
+    if (!(info=LD(n,Q,L,D))) {
+        
+        /* lambda reduction (z=Z'*a, Qz=Z'*Q*Z=L'*diag(D)*L) */
+        reduction(n,L,D,Z);
+        if (bsr) {
+            double ps=1.0;
+            for (i=0;i<n;i++) {
+                ps*=D[i]>0.0?erf(0.5/sqrt(2.0*D[i])):0.0;
+            }
+            *bsr=ps;
+        }
+        matmul("TN",n,1,n,Z,a,z); /* z=Z'*a */
+        
+        /* mlambda search 
+            z = transformed double-diff phase biases
+            L,D = transformed covariance matrix */
+        if (!(info=search(n,m,L,D,z,E,s))) {  /* returns 0 if no error */
+            
+            info=solve("T",Z,E,n,m,F); /* F=Z'\E */
+        }
+    }
+    free(L); free(D); free(Z); free(z); free(E);
+    return info;
+}
 /* lambda/mlambda integer least-square estimation ------------------------------
 * integer least-square estimation. reduction is performed by lambda (ref.[1]),
 * and search by mlambda (ref.[2]).
@@ -180,29 +233,7 @@ static int search(int n, int m, const double *L, const double *D,
 extern int lambda(int n, int m, const double *a, const double *Q, double *F,
                   double *s)
 {
-    int info;
-    double *L,*D,*Z,*z,*E;
-    
-    if (n<=0||m<=0) return -1;
-    L=zeros(n,n); D=mat(n,1); Z=eye(n); z=mat(n,1); E=mat(n,m);
-    
-    /* LD (lower diagonal) factorization (Q=L'*diag(D)*L) */
-    if (!(info=LD(n,Q,L,D))) {
-        
-        /* lambda reduction (z=Z'*a, Qz=Z'*Q*Z=L'*diag(D)*L) */
-        reduction(n,L,D,Z);
-        matmul("TN",n,1,n,Z,a,z); /* z=Z'*a */
-        
-        /* mlambda search 
-            z = transformed double-diff phase biases
-            L,D = transformed covariance matrix */
-        if (!(info=search(n,m,L,D,z,E,s))) {  /* returns 0 if no error */
-            
-            info=solve("T",Z,E,n,m,F); /* F=Z'\E */
-        }
-    }
-    free(L); free(D); free(Z); free(z); free(E);
-    return info;
+    return lambda_ex(n,m,a,Q,F,s,NULL);
 }
 /* lambda reduction ------------------------------------------------------------
 * reduction by lambda (ref [1]) for integer least square

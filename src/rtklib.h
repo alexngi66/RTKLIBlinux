@@ -1245,6 +1245,9 @@ typedef struct {        /* RTK control/result type */
     int intpres_nb;     /* Time interpolation of residuals, number of previous base observations */
     obsd_t intpres_obsb[MAXOBS]; /* Time interpolation of residuals, previous base observations */
     void *ppp_fb;       /* fallback PPP control struct for RTK base outage */
+    int hold_fail_cnt;  /* consecutive post-hold residual/fix failure epochs */
+    int hold_stab_cnt;  /* consecutive stable fixed epochs before hold */
+    double hold_prev_xa[3]; /* previous fixed ECEF position for stability gate */
 } rtk_t;
 
 typedef struct {        /* Galileo E6-B C/NAV HAS page */
@@ -1925,6 +1928,8 @@ EXPORT void strsetproxy(const char *addr);
 /* integer ambiguity resolution ----------------------------------------------*/
 EXPORT int lambda(int n, int m, const double *a, const double *Q, double *F,
                   double *s);
+EXPORT int lambda_ex(int n, int m, const double *a, const double *Q, double *F,
+                     double *s, double *bsr);
 EXPORT int lambda_reduction(int n, const double *Q, double *Z);
 EXPORT int lambda_search(int n, int m, const double *a, const double *Q,
                          double *F, double *s);

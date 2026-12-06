@@ -21,6 +21,12 @@ This is RTKLIB-EX-LINUX, a fork of RTKLIB optimized for low-cost GNSS receivers 
 - `src/ppp_ar.c` implements between-satellite EWL -> WL -> NL (`lambda()`) ambiguity resolution for both `IONOOPT_EST` and `IONOOPT_IFLC` (gated on SSR `pbias` `t0[5]` by default; `-AR_NOPBIAS` enables experimental best-effort AR without `pbias`).
 - `src/rtkpos.c` (`rtk_t.ppp_fb`, `rtk_ppp_fallback()`) automatically falls back from RTK to HAS-PPP (`Q=6`) on base outage (`nr == 0` or stale base `> maxtdiff`) whenever `>= 4` observed rover satellites have valid SSR.
 
+### RTK Reliability & False-Fix Elimination (Phase 3)
+
+- `src/lambda.c` symmetrizes input `Q` in `LD()` (eliminating floating-point asymmetry drift) and adds `lambda_ex()` computing Teunissen's Bootstrapped Success Rate (BSR) lower bound from the decorrelated conditional variances `D[i]` alongside `s[0..1]` (`lambda()` delegates to `lambda_ex(..., NULL)`).
+- `src/rtkpos.c` (`resamb_LAMBDA()`, `manage_amb_LAMBDA()`, `ddidx()`, `restamb()`) skips AR on non-integer `IONOOPT_IFLC` states, selects the minimum-variance / highest-elevation reference satellite in `ddidx()`, replaces round-robin exclusion with quality-sorted Partial AR (`badness` from variance, residual, SNR, and prior rejections), and gates integer fixes (`nb >= 3`) with FF-RT BSR floor (`bsr < 0.995` -> `thres >= 3.0`), strict BSR rejection (`bsr < 0.985 && ratio < max(2*thres, 10)`), integer ambiguity chi-square gate (`s[0]/nb > 25.0 || (s[0]/nb > 12.0 && ratio < 10.0)`), and GPS+QZSS vs Galileo+BeiDou subset separation check (`subset_sep_check()`).
+- `src/rtkpos.c` (`valpos()`, `holdamb()`, `flush_holdamb()`, `relpos()`) enforces post-fit carrier residual & fixed-vs-float chi-square validation in `valpos()` (`is_fix`), applies a `MAX(varholdamb, 1e-4)` covariance floor in `holdamb()`, gates holding on consecutive trajectory stability (`hold_stab_cnt`), and flushes corrupt held biases back to float variance via `flush_holdamb()` after sustained failures (`hold_fail_cnt >= 5`).
+
 ### Build System
 
 The project uses **CMake** as the primary build system with Qt for GUI applications and standalone makefiles for console apps.

@@ -1584,48 +1584,58 @@ static int ddidx(rtk_t *rtk, int *ix, int gps, int glo, int sbs)
 
         /* step through freqs */
         for (f=0,k=na;f<nf;f++,k+=MAXSAT) {
+            int ref_i=-1;
+            double best_score=1E30;
 
-            /* look for first valid sat (i=state index, i-k=sat index) */
+            /* select min-variance / highest-elevation eligible reference sat */
             for (i=k;i<k+MAXSAT;i++) {
-                /* skip if sat not active */
-                if (rtk->x[i]==0.0||!test_sys(rtk->ssat[i-k].sys,m)||
-                    !rtk->ssat[i-k].vsat[f]) {
+                int s=i-k;
+                if (rtk->x[i]==0.0||!test_sys(rtk->ssat[s].sys,m)||
+                    !rtk->ssat[s].vsat[f]) {
                     continue;
                 }
-                /* set sat to use for fixing ambiguity if meets criteria */
-                if (rtk->ssat[i-k].lock[f]>=0&&!(rtk->ssat[i-k].slip[f]&LLI_HALFC)&&
-                    rtk->ssat[i-k].azel[1]>=rtk->opt.elmaskar&&!nofix) {
-                    rtk->ssat[i-k].fix[f]=2; /* fix */
-                    break;/* break out of loop if find good sat */
+                if (sbs==0&&satsys(s+1,NULL)==SYS_SBS) {
+                    rtk->ssat[s].fix[f]=1;
+                    continue;
                 }
-                /* else don't use this sat for fixing ambiguity */
-                else rtk->ssat[i-k].fix[f]=1;
+                if (rtk->ssat[s].lock[f]>=0&&!(rtk->ssat[s].slip[f]&LLI_HALFC)&&
+                    rtk->ssat[s].azel[1]>=rtk->opt.elmaskar&&!nofix) {
+                    double sinel=MAX(sin(rtk->ssat[s].azel[1]),0.1);
+                    double score=rtk->P[i+i*rtk->nx]/sinel+
+                                 (rtk->ssat[s].rejc[f]>0?1.0:0.0);
+                    if (score<best_score) {
+                        best_score=score;
+                        ref_i=i;
+                    }
+                }
+                else {
+                    rtk->ssat[s].fix[f]=1;
+                }
             }
-            if (i>=k+MAXSAT||rtk->ssat[i-k].fix[f]!=2) continue;  /* no good sat found */
-            /* step through all sats (j=state index, j-k=sat index, i-k=first good sat) */
+            if (ref_i<0) continue; /* no good ref sat found */
+
+            /* form DD pairs against ref_i */
             for (n=0,j=k;j<k+MAXSAT;j++) {
-                if (i==j||rtk->x[j]==0.0||!test_sys(rtk->ssat[j-k].sys,m)||
-                    !rtk->ssat[j-k].vsat[f]) {
+                int s=j-k;
+                if (j==ref_i||rtk->x[j]==0.0||!test_sys(rtk->ssat[s].sys,m)||
+                    !rtk->ssat[s].vsat[f]) {
                     continue;
                 }
-                if (sbs==0 && satsys(j-k+1,NULL)==SYS_SBS) continue;
-                if (rtk->ssat[j-k].lock[f]>=0&&!(rtk->ssat[j-k].slip[f]&LLI_HALFC)&&
-                    rtk->ssat[j-k].vsat[f]&&
-                    rtk->ssat[j-k].azel[1]>=rtk->opt.elmaskar&&!nofix) {
-                    /* set D coeffs to subtract sat j from sat i */
-                    ix[nb*2  ]=i; /* state index of ref bias */
-                    ix[nb*2+1]=j; /* state index of target bias */
-                    /* inc # of sats used for fix */
-                    ref[nb]=i-k+1;
-                    fix[nb++]=j-k+1;
-                    rtk->ssat[j-k].fix[f]=2; /* fix */
-                    n++; /* count # of sat pairs for this freq/constellation */
+                if (sbs==0&&satsys(s+1,NULL)==SYS_SBS) continue;
+                if (rtk->ssat[s].lock[f]>=0&&!(rtk->ssat[s].slip[f]&LLI_HALFC)&&
+                    rtk->ssat[s].azel[1]>=rtk->opt.elmaskar&&!nofix) {
+                    ix[nb*2  ]=ref_i; /* state index of ref bias */
+                    ix[nb*2+1]=j;     /* state index of target bias */
+                    ref[nb]=ref_i-k+1;
+                    fix[nb++]=s+1;
+                    rtk->ssat[s].fix[f]=2; /* fix */
+                    n++;
                 }
-                /* else don't use this sat for fixing ambiguity */
-                else rtk->ssat[j-k].fix[f]=1;
+                else {
+                    rtk->ssat[s].fix[f]=1;
+                }
             }
-            /* don't use ref sat if no sat pairs */
-            if (n==0) rtk->ssat[i-k].fix[f]=1;
+            rtk->ssat[ref_i-k].fix[f]=(n>0)?2:1;
         }
     }
 
@@ -1636,31 +1646,18 @@ static int ddidx(rtk_t *rtk, int *ix, int gps, int glo, int sbs)
     return nb;
 }
 /* translate double diff fixed phase-bias values to single diff fix phase-bias values */
-static void restamb(rtk_t *rtk, const double *bias, int nb, double *xa)
+static void restamb(rtk_t *rtk, const double *bias, const int *ix, int nb,
+                    double *xa)
 {
-    (void)nb;
-    int i,n,m,f,index[MAXSAT]={0},nv=0,nf=NF(&rtk->opt);
+    int i;
 
     trace(3,"restamb :\n");
 
     for (i=0;i<rtk->nx;i++) xa[i]=rtk->x [i];  /* init all fixed states to float state values */
     for (i=0;i<rtk->na;i++) xa[i]=rtk->xa[i];  /* overwrite non phase-bias states with fixed values */
 
-    for (m=0;m<6;m++) for (f=0;f<nf;f++) {
-
-        for (n=i=0;i<MAXSAT;i++) {
-            if (!test_sys(rtk->ssat[i].sys,m)||rtk->ssat[i].fix[f]!=2) {
-                continue;
-            }
-            index[n++]=IB(i+1,f,&rtk->opt);
-        }
-        if (n<2) continue;
-
-        xa[index[0]]=rtk->x[index[0]];
-
-        for (i=1;i<n;i++) {
-            xa[index[i]]=xa[index[0]]-bias[nv++];
-        }
+    for (i=0;i<nb;i++) {
+        xa[ix[i*2+1]]=rtk->x[ix[i*2]]-bias[i];
     }
 }
 /* hold integer ambiguity ----------------------------------------------------*/
@@ -1717,7 +1714,7 @@ static void holdamb(rtk_t *rtk, const double *xa)
 
     rtk->holdamb=1;  /* set flag to indicate hold has occurred */
     R=zeros(nv,nv);
-    for (i=0;i<nv;i++) R[i+i*nv]=rtk->opt.varholdamb;
+    for (i=0;i<nv;i++) R[i+i*nv]=MAX(rtk->opt.varholdamb,1E-4);
 
     /* update states with constraints */
     if ((info=filter(rtk->x,rtk->P,H,v,R,rtk->nx,nv))) {
@@ -1772,12 +1769,116 @@ static void holdamb(rtk_t *rtk, const double *xa)
         }
     }
 }
+/* flush held ambiguity constraints back to float variance -------------------*/
+static void flush_holdamb(rtk_t *rtk)
+{
+    int i,j,f,s,nf=NF(&rtk->opt),nx=rtk->nx;
+    double var_rst=SQR(rtk->opt.std[0]>0.0?rtk->opt.std[0]:30.0);
+
+    trace(2,"holdamb watchdog: flushed held constraints (fail=%d)\n",
+          rtk->hold_fail_cnt);
+
+    rtk->holdamb=0;
+    rtk->nfix=0;
+    rtk->hold_fail_cnt=0;
+    rtk->hold_stab_cnt=0;
+
+    for (s=0;s<MAXSAT;s++) for (f=0;f<nf;f++) {
+        int ib=IB(s+1,f,&rtk->opt);
+        if (rtk->ssat[s].fix[f]==3) rtk->ssat[s].fix[f]=1;
+        if (rtk->x[ib]==0.0) continue;
+        if (rtk->P[ib+ib*nx]<var_rst) {
+            for (j=0;j<nx;j++) {
+                if (j!=ib) rtk->P[ib+j*nx]=rtk->P[j+ib*nx]=0.0;
+            }
+            rtk->P[ib+ib*nx]=var_rst;
+        }
+    }
+    for (i=0;i<3;i++) rtk->hold_prev_xa[i]=0.0;
+}
+/* resolve subset DD ambiguities and return 1 if fixed pos agrees with ref ---*/
+static int eval_subset_fix(const rtk_t *rtk, const int *sub_idx, int nS,
+                           const double *y, const double *Qb, const double *Qab,
+                           int nb, const double *ref_xyz, double *pos_out,
+                           int *fixed_out)
+{
+    double *yS,*QbS,*QabS,*bS,*dyS,*dbS,sS[2]={0},bsrS=0.0,posS[3];
+    double llh[3],dxyz[3],enu[3];
+    int i,j,info,ok=1,na=rtk->na;
+
+    *fixed_out=0;
+    if (nS<3) return 1;
+
+    yS=mat(nS,1); QbS=mat(nS,nS); QabS=mat(3,nS);
+    bS=mat(nS,2); dyS=mat(nS,1); dbS=mat(nS,1);
+
+    for (i=0;i<nS;i++) {
+        int ii=sub_idx[i];
+        yS[i]=y[ii];
+        for (j=0;j<nS;j++) QbS[i+j*nS]=Qb[ii+sub_idx[j]*nb];
+        for (j=0;j<3;j++) QabS[j+i*3]=Qab[j+ii*na];
+    }
+    info=lambda_ex(nS,2,yS,QbS,bS,sS,&bsrS);
+    if (info==0&&bsrS>=0.97&&(sS[0]<=0.0||sS[1]/sS[0]>=2.0)) {
+        for (i=0;i<nS;i++) dyS[i]=yS[i]-bS[i];
+        if (!matinv(QbS,nS)) {
+            for (i=0;i<3;i++) posS[i]=rtk->x[i];
+            matmul("NN",nS,1,nS,QbS,dyS,dbS);
+            matmulm("NN",3,1,nS,QabS,dbS,posS);
+            for (i=0;i<3;i++) dxyz[i]=posS[i]-ref_xyz[i];
+            ecef2pos(ref_xyz,llh);
+            ecef2enu(llh,dxyz,enu);
+            if (hypot(enu[0],enu[1])>0.08||fabs(enu[2])>0.15) {
+                ok=0;
+            }
+            else {
+                for (i=0;i<3;i++) pos_out[i]=posS[i];
+                *fixed_out=1;
+            }
+        }
+    }
+    free(yS); free(QbS); free(QabS); free(bS); free(dyS); free(dbS);
+    return ok;
+}
+/* constellation-split solution separation check -----------------------------*/
+static int subset_sep_check(const rtk_t *rtk, const int *ix, int nb,
+                            const double *y, const double *Qb, const double *Qab,
+                            const double *xa_full)
+{
+    int subA[MAXOBS*NFREQ],subB[MAXOBS*NFREQ],nA=0,nB=0,i,has_eb=0;
+    double posA[3]={0},posB[3]={0};
+    int fixA=0,fixB=0,na=rtk->na;
+
+    for (i=0;i<nb;i++) {
+        int sat=(ix[i*2+1]-na)%MAXSAT+1;
+        int sys=satsys(sat,NULL);
+        if (sys&(SYS_GAL|SYS_CMP)) has_eb=1;
+    }
+    for (i=0;i<nb&&i<MAXOBS*NFREQ;i++) {
+        int sat=(ix[i*2+1]-na)%MAXSAT+1;
+        int sys=satsys(sat,NULL);
+        if (sys&(SYS_GPS|SYS_QZS)) subA[nA++]=i;
+        else if ((sys&SYS_GLO)&&!has_eb) subA[nA++]=i;
+        else if (sys&(SYS_GAL|SYS_CMP)) subB[nB++]=i;
+    }
+    if (!eval_subset_fix(rtk,subA,nA,y,Qb,Qab,nb,xa_full,posA,&fixA)) return 0;
+    if (!eval_subset_fix(rtk,subB,nB,y,Qb,Qab,nb,xa_full,posB,&fixB)) return 0;
+
+    if (fixA&&fixB) {
+        double llh[3],dxyz[3],enu[3];
+        for (i=0;i<3;i++) dxyz[i]=posA[i]-posB[i];
+        ecef2pos(xa_full,llh);
+        ecef2enu(llh,dxyz,enu);
+        if (hypot(enu[0],enu[1])>0.08||fabs(enu[2])>0.15) return 0;
+    }
+    return 1;
+}
 /* resolve integer ambiguity by LAMBDA ---------------------------------------*/
 static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,int sbs)
 {
     prcopt_t *opt=&rtk->opt;
     int i,j,nb,nb1,info,nx=rtk->nx,na=rtk->na;
-    double *DP,*y,*b,*db,*Qb,*Qab,*QQ,s[2];
+    double *DP,*y,*b,*db,*Qb,*Qb_inv,*Qab,*QQ,s[2],bsr=0.0;
     int *ix;
     double coeff[3];
 
@@ -1808,7 +1909,8 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
     }
     rtk->nb_ar=nb;
     /* nx=# of float states, na=# of fixed states, nb=# of double-diff phase biases */
-    y=mat(nb,1); DP=mat(nb,nx-na); b=mat(nb,2); db=mat(nb,1); Qb=mat(nb,nb);
+    y=mat(nb,1); DP=mat(nb,nx-na); b=mat(nb,2); db=mat(nb,1);
+    Qb=mat(nb,nb); Qb_inv=mat(nb,nb);
     Qab=mat(na,nb); QQ=mat(na,nb);
 
     /* phase-bias covariance (Qb) and real-parameters to bias covariance (Qab) */
@@ -1833,10 +1935,8 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
     trace(3,"Qb*1000=  "); tracemat(3,QQb,1,nb,7,4);
 #endif
 
-    /* lambda/mlambda integer least-square estimation */
-    /* return best integer solutions */
-    /* b are best integer solutions, s are residuals */
-    if (!(info=lambda(nb,2,y,Qb,b,s))) {
+    /* lambda/mlambda integer least-square estimation with BSR */
+    if (!(info=lambda_ex(nb,2,y,Qb,b,s,&bsr))) {
         trace(3,"N(1)=     "); tracemat(3,b   ,1,nb,7,2);
         trace(3,"N(2)=     "); tracemat(3,b+nb,1,nb,7,2);
 
@@ -1860,40 +1960,75 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
             rtk->sol.thres = (float)MIN(MAX(rtk->sol.thres,opt->thresar[5]),opt->thresar[6]);
         } else
             rtk->sol.thres=(float)opt->thresar[0];
-        /* validation by popular ratio-test of residuals*/
+
+        /* FF-RT + Bootstrapped Success Rate floor */
+        if (nb>=3&&s[0]>0.0&&bsr<0.995) {
+            rtk->sol.thres=(float)MAX(rtk->sol.thres,3.0);
+        }
+        /* validation by ratio-test of residuals */
         if (s[0]<=0.0||s[1]/s[0]>=rtk->sol.thres) {
 
-            /* init non phase-bias states and covariances with float solution values */
-            /* transform float to fixed solution (xa=x-Qab*Qb\(b0-b)) */
-            for (i=0;i<na;i++) {
-                rtk->xa[i]=rtk->x[i];
-                for (j=0;j<na;j++) rtk->Pa[i+j*na]=rtk->P[i+j*nx];
+            /* Bootstrapped Success Rate gate */
+            if (nb>=3&&s[0]>0.0&&bsr<0.985&&(s[1]/s[0])<MAX(rtk->sol.thres*2.0,10.0)) {
+                errmsg(rtk,"ambiguity BSR gate failed (nb=%d bsr=%.4f ratio=%.2f)\n",
+                       nb,bsr,s[1]/s[0]);
+                rtk->sol.ratio=0.0f;
+                nb=0;
             }
-            /* y = differences between float and fixed dd phase-biases
-               bias = fixed dd phase-biases   */
-            for (i=0;i<nb;i++) {
-                bias[i]=b[i];
-                y[i]-=b[i];
+            /* Integer ambiguity chi-square gate (rejects float/integer mismatch despite high BSR) */
+            else if (nb>=3&&s[0]>0.0&&((s[0]/nb)>25.0||((s[0]/nb)>12.0&&(s[1]/s[0])<10.0))) {
+                errmsg(rtk,"ambiguity chi2 gate failed (nb=%d s0=%.2f ratio=%.2f)\n",
+                       nb,s[0],s[1]/s[0]);
+                rtk->sol.ratio=0.0f;
+                nb=0;
             }
-            /* adjust non phase-bias states and covariances using fixed solution values */
-            if (!matinv(Qb,nb)) {  /* returns 0 if inverse successful */
-                /* rtk->xa = rtk->x-Qab*Qb^-1*(b0-b) */
-                matmul("NN",nb,1,nb,Qb ,y,db); /* db = Qb^-1*(b0-b) */
-                matmulm("NN",na,1,nb,Qab,db,rtk->xa); /* rtk->xa = rtk->x-Qab*db */
-                
-                /* rtk->Pa=rtk->P-Qab*Qb^-1*Qab') */
-                /* covariance of fixed solution (Qa=Qa-Qab*Qb^-1*Qab') */
-                matmul("NN",na,nb,nb,Qab,Qb ,QQ);  /* QQ = Qab*Qb^-1 */
-                matmulm("NT",na,na,nb,QQ ,Qab,rtk->Pa); /* rtk->Pa = rtk->P-QQ*Qab' */
-                
-                trace(3,"resamb : validation ok (nb=%d ratio=%.2f thresh=%.2f s=%.2f/%.2f)\n",
-                      nb,s[0]==0.0?0.0:s[1]/s[0],rtk->sol.thres,s[0],s[1]);
+            else {
+                /* init non phase-bias states and covariances with float solution values */
+                /* transform float to fixed solution (xa=x-Qab*Qb\(b0-b)) */
+                for (i=0;i<na;i++) {
+                    rtk->xa[i]=rtk->x[i];
+                    for (j=0;j<na;j++) rtk->Pa[i+j*na]=rtk->P[i+j*nx];
+                }
+                /* y = differences between float and fixed dd phase-biases
+                   bias = fixed dd phase-biases   */
+                for (i=0;i<nb;i++) {
+                    bias[i]=b[i];
+                    y[i]-=b[i];
+                }
+                matcpy(Qb_inv,Qb,nb,nb);
+                /* adjust non phase-bias states and covariances using fixed solution values */
+                if (!matinv(Qb_inv,nb)) {  /* returns 0 if inverse successful */
+                    /* rtk->xa = rtk->x-Qab*Qb^-1*(b0-b) */
+                    matmul("NN",nb,1,nb,Qb_inv,y,db); /* db = Qb^-1*(b0-b) */
+                    matmulm("NN",na,1,nb,Qab,db,rtk->xa); /* rtk->xa = rtk->x-Qab*db */
+                    
+                    /* rtk->Pa=rtk->P-Qab*Qb^-1*Qab') */
+                    matmul("NN",na,nb,nb,Qab,Qb_inv,QQ);  /* QQ = Qab*Qb^-1 */
+                    matmulm("NT",na,na,nb,QQ,Qab,rtk->Pa); /* rtk->Pa = rtk->P-QQ*Qab' */
 
-                /* translate double diff fixed phase-bias values to single diff
-                fix phase-bias values, result in xa */
-                restamb(rtk,bias,nb,xa);
+                    /* restore un-shifted y for subset check */
+                    for (i=0;i<nb;i++) y[i]+=b[i];
+                    if ((rtk->nfix==0||!rtk->holdamb||
+                        (s[0]>0.0&&s[1]/s[0]<2.0*rtk->sol.thres))&&
+                        !subset_sep_check(rtk,ix,nb,y,Qb,Qab,rtk->xa)) {
+                        errmsg(rtk,"ambiguity subset separation failed (nb=%d ratio=%.2f)\n",
+                               nb,s[0]==0.0?0.0:s[1]/s[0]);
+                        rtk->sol.ratio=0.0f;
+                        nb=0;
+                    }
+                    else {
+                        trace(3,"resamb : validation ok (nb=%d ratio=%.2f thresh=%.2f bsr=%.4f s=%.2f/%.2f)\n",
+                              nb,s[0]==0.0?0.0:s[1]/s[0],rtk->sol.thres,bsr,s[0],s[1]);
+
+                        /* translate double diff fixed phase-bias values to single diff */
+                        restamb(rtk,bias,ix,nb,xa);
+                    }
+                }
+                else {
+                    rtk->sol.ratio=0.0f;
+                    nb=0;
+                }
             }
-            else nb=0;
         }
         else { /* validation failed */
             errmsg(rtk,"ambiguity validation failed (nb=%d ratio=%.2f thresh=%.2f s=%.2f/%.2f)\n",
@@ -1906,7 +2041,7 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
         nb=0;
     }
     free(ix);
-    free(y); free(DP); free(b); free(db); free(Qb); free(Qab); free(QQ);
+    free(y); free(DP); free(b); free(db); free(Qb); free(Qb_inv); free(Qab); free(QQ);
 
     return nb; /* number of ambiguities */
 }
@@ -1925,8 +2060,9 @@ static int manage_amb_LAMBDA(rtk_t *rtk, double *bias, double *xa, const int *sa
     trace(3,"prevRatios= %.3f %.3f\n",rtk->sol.prev_ratio1,rtk->sol.prev_ratio2);
     trace(3,"num ambiguities used last AR: %d\n",rtk->nb_ar);
 
-    /* skip AR if don't meet criteria */
+    /* skip AR if don't meet criteria (IONOOPT_IFLC estimates non-integer meter ambiguities) */
     if (rtk->opt.mode<=PMODE_DGPS||rtk->opt.modear==ARMODE_OFF||
+        rtk->opt.ionoopt==IONOOPT_IFLC||
         rtk->opt.thresar[0]<1.0||posvar>rtk->opt.thresar[1]) {
         trace(3,"Skip AR\n");
         rtk->sol.ratio=0.0;
@@ -1944,37 +2080,43 @@ static int manage_amb_LAMBDA(rtk_t *rtk, double *bias, double *xa, const int *sa
         }
       }
     }
-    if (rtk->sol.prev_ratio2<rtk->sol.thres&&nbsat>=rtk->opt.mindropsats) { 
-      // Find the position of the last excluded sat.
-      int i = 0;
-      if (rtk->excsat != 0) {
-        for (; i < ns; i++) {
-          if (rtk->excsat == sat[i]) {
-            i++;
-            break;
+    if (rtk->sol.prev_ratio2<rtk->sol.thres&&nbsat>=rtk->opt.mindropsats) {
+      /* Quality-sorted Partial AR: exclude highest-badness satellite */
+      double max_bad=-1.0;
+      for (int i=0;i<ns;i++) {
+        int s=sat[i];
+        int elig=0;
+        double bad=0.0,max_p=0.0,max_res=0.0,min_snr=99.0;
+        int rejc_sum=0;
+        for (int f=0;f<nf;f++) {
+          if (rtk->ssat[s-1].vsat[f]&&rtk->ssat[s-1].lock[f]>=0&&
+              rtk->ssat[s-1].azel[1]>=rtk->opt.elmin) {
+            int ib=IB(s,f,&rtk->opt);
+            double sinel=MAX(sin(rtk->ssat[s-1].azel[1]),0.1);
+            double sig_b=sqrt(MAX(rtk->P[ib+ib*rtk->nx],0.0))/sinel;
+            double snr=rtk->ssat[s-1].snr_rover[f];
+            if (sig_b>max_p) max_p=sig_b;
+            if (fabs(rtk->ssat[s-1].resc[f])>max_res) max_res=fabs(rtk->ssat[s-1].resc[f]);
+            if (snr>0.0&&snr<min_snr) min_snr=snr;
+            rejc_sum+=rtk->ssat[s-1].rejc[f];
+            elig=1;
           }
         }
-        // If not found then restart from the first sat.
-        if (i >= ns) i = 0;
-      }
-      // Find the next sat used last time for AR.
-      for (; i < ns; i++) {
-        for (int f = 0; f < nf; f++) {
-          if (rtk->ssat[sat[i] - 1].vsat[f] && rtk->ssat[sat[i] - 1].lock[f] >= 0 &&
-              rtk->ssat[sat[i] - 1].azel[1] >= rtk->opt.elmin) {
-            excsat = sat[i];
-            break;
-          }
+        if (!elig) continue;
+        bad=max_p+max_res*50.0+(min_snr<35.0?(35.0-min_snr)*0.15:0.0)+
+            (rejc_sum>0?1.5:0.0);
+        if (s==rtk->excsat) bad*=0.5;
+        if (bad>max_bad) {
+          max_bad=bad;
+          excsat=s;
         }
-        if (excsat) break;
       }
       if (excsat) {
         for (int f = 0; f < nf; f++) {
-          lockc[f] = rtk->ssat[excsat - 1].lock[f]; // Save lock count.
-          // Remove sat from AR long enough to enable hold if stays fixed.
+          lockc[f] = rtk->ssat[excsat - 1].lock[f];
           rtk->ssat[excsat - 1].lock[f] = -rtk->nb_ar;
         }
-        trace(3, "AR: exclude sat %d\n", excsat);
+        trace(3, "AR: quality-sorted exclude sat %d (bad=%.2f)\n", excsat, max_bad);
       }
       rtk->excsat = excsat;
     }
@@ -2043,24 +2185,47 @@ static int manage_amb_LAMBDA(rtk_t *rtk, double *bias, double *xa, const int *sa
 
 /* validation of solution ----------------------------------------------------*/
 static int valpos(rtk_t *rtk, const double *v, const double *R, const int *vflg,
-                  int nv, double thres)
+                  int nv, double thres, int is_fix, double *chi2_out,
+                  double float_chi2)
 {
-    double fact=thres*thres;
-    int i,stat=1,sat1,sat2,type,freq;
+    double fact=thres*thres,sum_chi2=0.0,max_v=0.0,max_sig=0.0,chi2=0.0;
+    int i,stat=1,sat1,sat2,type,freq,n_L=0,reject_res=0;
     char *stype;
 
-    trace(3,"valpos  : nv=%d thres=%.1f\n",nv,thres);
+    trace(3,"valpos  : nv=%d thres=%.1f is_fix=%d\n",nv,thres,is_fix);
 
     /* post-fit residual test */
     for (i=0;i<nv;i++) {
-        if (v[i]*v[i]<=fact*R[i+i*nv]) continue;
+        double rvar=R[i+i*nv],vv=v[i]*v[i];
         sat1=(vflg[i]>>16)&0xFF;
         sat2=(vflg[i]>> 8)&0xFF;
         type=(vflg[i]>> 4)&0xF;
         freq=vflg[i]&0xF;
+        if (type==0&&rvar>0.0&&sat1>0&&sat1<=MAXSAT&&sat2>0&&sat2<=MAXSAT&&
+            freq>=0&&freq<NFREQ) {
+            int active=(!is_fix)||(rtk->ssat[sat1-1].fix[freq]>=2&&
+                                   rtk->ssat[sat2-1].fix[freq]>=2);
+            if (active) {
+                double norm2=vv/rvar,sig=sqrt(norm2);
+                sum_chi2+=norm2;
+                n_L++;
+                if (fabs(v[i])>max_v) max_v=fabs(v[i]);
+                if (sig>max_sig) max_sig=sig;
+                if (is_fix&&fabs(v[i])>0.045&&vv>fact*rvar) reject_res=1;
+            }
+        }
+        if (vv<=fact*rvar) continue;
         stype=type==0?"L":(type==1?"P":"C");
         errmsg(rtk,"large residual (sat=%2d-%2d %s%d v=%6.3f sig=%.3f)\n",
-              sat1,sat2,stype,freq+1,v[i],SQRT(R[i+i*nv]));
+              sat1,sat2,stype,freq+1,v[i],SQRT(rvar));
+    }
+    chi2=(n_L>0)?(sum_chi2/n_L):0.0;
+    if (chi2_out) *chi2_out=chi2;
+
+    if (is_fix&&(reject_res||(n_L>=4&&chi2>MAX(16.0,4.0*MAX(float_chi2,1.0))))) {
+        errmsg(rtk,"valpos: fix rejected (nL=%d max_v=%.3f max_sig=%.2f chi2=%.2f/%.2f)\n",
+               n_L,max_v,max_sig,chi2,float_chi2);
+        stat=0;
     }
     return stat;
 }
@@ -2209,13 +2374,14 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
         trace(4,"x(%d)=",i+1); tracemat(4,xp,1,NR(opt),13,4);
     }
     /* calc zero diff residuals again after kalman filter update */
+    double float_chi2=0.0,fix_chi2=0.0;
     if (stat!=SOLQ_NONE&&zdres(0,obs,nu,rs,dts,var,svh,nav,xp,opt,y,e,azel,freq)) {
 
         /* calc double diff residuals again after kalman filter update for float solution */
         nv=ddres(rtk,obs,dt,xp,Pp,sat,y,e,azel,freq,iu,ir,ns,v,NULL,R,vflg);
         
         /* validation of float solution, always returns 1, msg to trace file if large residual */
-        if (valpos(rtk,v,R,vflg,nv,4.0)) {
+        if (valpos(rtk,v,R,vflg,nv,4.0,0,&float_chi2,0.0)) {
 
             /* copy states */
             matcpy(rtk->x,xp,rtk->nx,1);
@@ -2262,14 +2428,30 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
                 /* post-fit residuals for fixed solution (xa includes fixed phase biases, rtk->xa does not) */
                 nv=ddres(rtk,obs,dt,xa,Pp,sat,y,e,azel,freq,iu,ir,ns,v,NULL,R,vflg);
 
-                /* validation of fixed solution, always returns valid */
-                if (valpos(rtk,v,R,vflg,nv,4.0)) {
+                /* validation of fixed solution */
+                if (valpos(rtk,v,R,vflg,nv,4.0,1,&fix_chi2,float_chi2)) {
+                    double dx_hold[3],d_stab=0.0;
+                    rtk->hold_fail_cnt=0;
+                    if (rtk->hold_stab_cnt==0) {
+                        rtk->hold_stab_cnt=1;
+                    }
+                    else {
+                        if (rtk->opt.mode==PMODE_STATIC||rtk->opt.mode==PMODE_STATIC_START) {
+                            for (i=0;i<3;i++) dx_hold[i]=xa[i]-rtk->hold_prev_xa[i];
+                            d_stab=norm(dx_hold,3);
+                            rtk->hold_stab_cnt=(d_stab<0.05)?rtk->hold_stab_cnt+1:1;
+                        }
+                        else {
+                            for (i=0;i<3;i++) dx_hold[i]=xa[i]-rtk->x[i];
+                            d_stab=norm(dx_hold,3);
+                            rtk->hold_stab_cnt=(d_stab<0.50)?rtk->hold_stab_cnt+1:1;
+                        }
+                    }
+                    for (i=0;i<3;i++) rtk->hold_prev_xa[i]=xa[i];
 
-                    /* hold integer ambiguity if meet minfix count */
-                    if (++rtk->nfix>=rtk->opt.minfix) {
-                        // Note that the modear needs to be fix-and-hold in
-                        // order for glomodear fix-and-hold to be applied here,
-                        // to prevent glomodear alone forcing fix-and-hold.
+                    /* hold integer ambiguity if meet minfix & stability gate */
+                    if (++rtk->nfix>=rtk->opt.minfix&&
+                        rtk->hold_stab_cnt>=MIN(rtk->opt.minfix,5)) {
                         if (rtk->opt.modear==ARMODE_FIXHOLD)
                             holdamb(rtk,xa);
                         /* switch to kinematic after qualify for hold if in static-start mode */
@@ -2280,6 +2462,19 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
                     }
                     stat=SOLQ_FIX;
                 }
+                else {
+                    rtk->sol.ratio=0.0f;
+                }
+            }
+        }
+    }
+    if (stat!=SOLQ_FIX) {
+        rtk->nfix=0;
+        rtk->hold_stab_cnt=0;
+        if (rtk->holdamb) {
+            rtk->hold_fail_cnt+=(float_chi2>25.0)?2:1;
+            if (rtk->hold_fail_cnt>=5) {
+                flush_holdamb(rtk);
             }
         }
     }
@@ -2386,6 +2581,9 @@ extern void rtkinit(rtk_t *rtk, const prcopt_t *opt)
     rtk->sol.thres=(float)opt->thresar[0];
     rtk->intpres_nb=0;
     rtk->ppp_fb=NULL;
+    rtk->hold_fail_cnt=0;
+    rtk->hold_stab_cnt=0;
+    for (i=0;i<3;i++) rtk->hold_prev_xa[i]=0.0;
 }
 /* free rtk control ------------------------------------------------------------
 * free memory for rtk control struct

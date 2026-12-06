@@ -103,3 +103,10 @@ GALILEO HAS IONOSPHERIC PRIORS, MULTI-BAND PPP-AR & FALLBACK (Phase 2C + 2D):
 - Expanded per-(constellation, frequency) receiver IFB estimation (ND(opt) = NSYS * nf in src/ppp.c) anchored to each satellite's sel_iflc_pair() primary bands so 3rd+ bands (L5, E6, B3I) estimate independent IFBs cleanly.
 - Between-satellite EWL -> WL -> NL (lambda()) PPP ambiguity resolution in src/ppp_ar.c for both uncombined (IONOOPT_EST) and ionosphere-free (IONOOPT_IFLC) modes across GPS, Galileo, and BeiDou (gated by SSR phase bias t0[5] by default; opt-in -AR_NOPBIAS for experimental best-effort fixing without phase biases).
 - Automatic RTK-to-HAS-PPP fallback in src/rtkpos.c (rtk_ppp_fallback()): seamlessly switches to HAS-PPP (Q=6) seeded from the last RTK position during base station outages (nr == 0 or age > pos2-maxage) whenever >= 4 rover satellites have valid SSR corrections, and resumes RTK when base data returns.
+
+RTK RELIABILITY & FALSE-FIX ELIMINATION (Phase 3):
+- Covariance symmetrization in LD() and Teunissen Bootstrapped Success Rate (BSR) via lambda_ex() in src/lambda.c, plus FF-RT threshold tightening and nb>=3 low-BSR / integer ambiguity chi-square rejection in resamb_LAMBDA() (src/rtkpos.c).
+- Non-integer IONOOPT_IFLC AR guard in manage_amb_LAMBDA() (skipping IFLC meter-scaled states instead of running integer LAMBDA on them).
+- Minimum-variance / highest-elevation DD reference satellite selection in ddidx(), direct ix mapping in restamb(), and quality-sorted Partial AR exclusion in manage_amb_LAMBDA() (variance, carrier residual, SNR, rejection history).
+- Constellation-split solution separation cross-check (subset_sep_check(): GPS+QZSS vs Galileo+BeiDou) before accepting borderline or un-held fixes.
+- Enforced post-fit fixed-solution carrier residual & chi-square validation in valpos(), pre-hold stability gating in relpos(), varholdamb covariance floor (>= 1e-4), and flush_holdamb() watchdog recovery on persistent post-hold residual failures.

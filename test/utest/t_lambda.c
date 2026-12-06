@@ -106,9 +106,55 @@ void utest2(void)
     }
     printf("%s utest2 : OK\n",__FILE__);
 }
+void utest3(void)
+{
+    int i,j,n=4,m=2,info;
+    double a[4]={10.05,-3.04,7.02,1.01};
+    double Q_tight[16]={0},Q_loose[16]={0},F_ex[8],F_ref[8],s_ex[2],s_ref[2],bsr=0.0;
+
+    for (i=0;i<n;i++) {
+        Q_tight[i+i*n]=0.0025; /* sigma=0.05 cyc -> BSR > 0.999 */
+        Q_loose[i+i*n]=0.64;   /* sigma=0.80 cyc -> BSR < 0.80 */
+    }
+    info=lambda_ex(n,m,a,Q_tight,F_ex,s_ex,&bsr);
+    assert(info==0&&bsr>0.999);
+    info=lambda(n,m,a,Q_tight,F_ref,s_ref);
+    assert(info==0);
+    for (j=0;j<m;j++) {
+        for (i=0;i<n;i++) assert(fabs(F_ex[i+j*n]-F_ref[i+j*n])<1E-9);
+        assert(fabs(s_ex[j]-s_ref[j])<1E-9);
+    }
+
+    info=lambda_ex(n,m,a,Q_loose,F_ex,s_ex,&bsr);
+    assert(info==0&&bsr<0.80);
+
+    /* Skew-symmetric perturbation invariance in LD() */
+    {
+        double Q_sym[16]={0},Q_asym[16]={0},F_s[8],F_a[8],s_s[2],s_a[2],bsr_s=0.0,bsr_a=0.0;
+        for (i=0;i<n;i++) {
+            Q_sym[i+i*n]=Q_asym[i+i*n]=0.01+0.002*i;
+            for (j=0;j<i;j++) {
+                double off=0.0005/(i-j+1);
+                Q_sym[i+j*n]=Q_sym[j+i*n]=off;
+                Q_asym[i+j*n]=off+1E-4;
+                Q_asym[j+i*n]=off-1E-4;
+            }
+        }
+        assert(lambda_ex(n,m,a,Q_sym,F_s,s_s,&bsr_s)==0);
+        assert(lambda_ex(n,m,a,Q_asym,F_a,s_a,&bsr_a)==0);
+        for (j=0;j<m;j++) {
+            for (i=0;i<n;i++) assert(fabs(F_s[i+j*n]-F_a[i+j*n])<1E-12);
+            assert(fabs(s_s[j]-s_a[j])<1E-12);
+        }
+        assert(fabs(bsr_s-bsr_a)<1E-12);
+    }
+
+    printf("%s utest3 : OK\n",__FILE__);
+}
 int main(void)
 {
     utest1();
     utest2();
+    utest3();
     return 0;
 }

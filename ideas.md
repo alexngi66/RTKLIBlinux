@@ -42,15 +42,19 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 
 ## 3. Multi-Subset Solution Cross-Validation (Solution Separation)
 
-**Current gap:**
-- `relpos()` computes a single EKF update over all satellites and `resamb_LAMBDA()` only compares the best vs. second-best integer candidate (`s[1]/s[0]`) on the same satellite set.
-- `valpos()` logs large post-fit residuals (`> 4σ`) but always returns `1` (no rejection or cross-check).
-- No independent subset solutions are compared to verify consistency within their error bounds.
+**Status (Partially Implemented in Phase 3 — `src/rtkpos.c`):**
+- `valpos()` now enforces fixed-solution carrier residual (`> 4.5 cm` & `> thres * σ`) and normalized fixed-vs-float chi-square checks (returning `0` on failure).
+- `subset_sep_check()` cross-validates `GPS+QZSS` vs `Galileo+BeiDou` ambiguity subsets (`8 cm` horizontal / `15 cm` vertical threshold) before accepting initial/un-held or borderline fixes.
+- Remaining extensions for future work (Phase 4): azimuth-balanced interleaved subset checks when single constellations dominate (`< 3` pairs in a split group), Mahalanobis chi-square consistency scaling by `Q_A + Q_B`, and targeted FDE / partial AR feedback from subset disagreements.
 
 **Ideas:**
-- **Disjoint or split-constellation cross-check:** Compute two (or more) solutions from different satellite subsets—for example:
-  - Split by constellation (e.g., GPS+QZSS vs. GAL+BDS, or two balanced interleaved subsets by azimuth/elevation)
-  - Or leave-one-out / leave-constellation-out subsets when a primary fix is suspect (low AR ratio, large `valpos` residuals, or obstructed environment)
+- **Leave-Primary-Reference-Out (LRO) cross-check (against reference-satellite faults):**
+  - *Key algebraic constraint:* Merely swapping the DD reference satellite (`A` → `B`) while keeping the exact same satellite set `{A, B, C, ...}` only performs an invertible linear transformation (`(B-C) = (A-C) - (A-B)`) and produces the exact same position/ambiguity problem with no new fault independence.
+  - *Fault-independent check:* Re-solve with the #1-ranked primary reference satellite `A` **excluded** and the #2-ranked candidate (using a secondary selection rule such as hardware-tier / SNR / geometry diversity rather than pure variance) promoted as reference. Disagreement immediately exposes and isolates a corrupted reference satellite (`A`) without running full leave-one-out over every SV.
+- **Azimuth-Interleaved Disjoint-Sky Split (zero shared satellites):**
+  - When satellite count is abundant (e.g., 12+ SVs on an all-band receiver like ZED-X20P), sort satellites within each constellation by azimuth/elevation and interleave them into two completely disjoint groups: **Group A** (even indices, anchored on ref #1) and **Group B** (odd indices, anchored on ref #2), preserving full-sky DOP in both halves.
+  - Because Group A and Group B share **zero satellites**, a fault on *any* single satellite—reference or non-reference—can only corrupt one subset, covering single-constellation-dominant skies where `GPS+QZS` vs `GAL+BDS` (`< 3` pairs in one group) skips the check.
+- **Disjoint or split-constellation cross-check:** Continue extending `subset_sep_check()` across constellation splits (`GPS+QZSS` vs. `GAL+BDS`) and leave-one-out / leave-constellation-out subsets when a primary fix is suspect (low AR ratio, large `valpos` residuals, or obstructed environment).
 - **Consistency test:** Compare the 3D position difference `||x_A - x_B||` against the combined covariance `Q_A + Q_B` (Mahalanobis distance / chi-square or scaled margin of error).
   - If consistent: increases confidence in the fix (and could allow fixing or holding sooner).
   - If inconsistent: flag/demote the fix to float (preventing false fixes and bad `holdamb()` feedback) and identify which subset/satellite is causing the discrepancy (FDE / partial AR).
@@ -80,7 +84,7 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 - `udion()` uses `cos(el)` for process noise, a pure random walk, and no external a priori iono constraint.
 - `udtrop()` initializes rover and base ZWD independently with no baseline-dependent relative constraint.
 - `varerr()` ignores broadcast ephemeris URA (`var[i]`).
-- `ddidx()` / `manage_amb_LAMBDA()` do not prioritize high-elevation/low-iono satellites for partial AR.
+- `ddidx()` / `manage_amb_LAMBDA()` now select min-variance/high-elevation reference satellites and quality-sort Partial AR exclusions (`Phase 3`), though explicit iono-variance-aware EWL/WL/NL long-baseline AR cascading remains unimplemented.
 
 **Ideas:**
 - **Cascaded Widelane / Narrowlane (WL/NL) AR:** Resolve Widelane (~86 cm) ambiguities first (or via Melbourne–Wübbena), then use them to constrain Narrowlane / L1+L2 or ionosphere-free fixing.
@@ -132,4 +136,37 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 - **L5-only SPP & single-frequency RTK mode:** Build on canonical `NFREQ = 6` dynamic band selection (no hardcoded `slot 0`) and add an `L5-only` runtime frequency option so `pntpos` and `rtkpos` can run purely on `slot 2` (`GPS L5` + `Galileo E5a` + `BDS-3 B2a`) with proper `1176.45 MHz` ionospheric scaling, group-delay/SSR bias application, and the wider `25.5 cm` carrier wavelength.
 - **L1-band jamming/interference fallback:** Automatically fall back to L5/E5a/B2a-only positioning if RF monitoring (`UBX-MON-RF`) or residual checks indicate severe interference in the `1575 MHz` L1 band.
 - **Urban multipath & common-frequency inter-system DD:** Because `GPS L5`, `Galileo E5a`, and `BDS-3 B2a` share `1176.45 MHz` with a 10.23 Mcps wideband code (stronger multipath rejection than `L1 C/A`), evaluate L5-only performance in urban/near-wall scenarios and explore tight inter-system double-differencing across all three constellations (while accounting for GPS L5 satellite availability and health/pre-operational flags in Europe).
+
+---
+
+## 8. One-Shot (Stateless) Independent Hold Validation (Future Phase)
+
+**Current gap:**
+- Phase 3's `holdamb()` watchdog (`valpos()` + `flush_holdamb()` in `src/rtkpos.c`) monitors residuals generated inside the same EKF that holds the fixed ambiguities; a wrongly held integer can still pull the EKF's own state slightly so residuals stay muted for several epochs.
+
+**Ideas (Memoryless, EKF-Independent Hold Validators to Trigger `flush_holdamb()`):**
+- **One-shot wideband code DGNSS check:** Solve a stateless single-epoch weighted least-squares DD pseudorange solution (or evaluate held `xa` directly against single-epoch DD code residuals) prioritizing wideband, multipath-resistant signals (`GPS L5`, `Galileo E5a`/`E6`, `BDS-3 B2a`/`B3I`) rather than noisy L1 C/A; immediately flush `holdamb()` if the held position disagrees beyond a `> 3σ` code bound (~0.5–1.5 m).
+- **One-shot multi-band EWL / Widelane carrier fix:** Combine ZED-X20P multi-frequency carrier/code observables within a single epoch (`L2C–L5`, `E5a–E6`, `B2a–B3I` Extra-Widelane and `L1–L2C`, `E1–E5a`, `B1C–B2a` Widelane) to resolve a memoryless ~5–15 cm check position using third-frequency bands rather than the narrowlane ambiguities held in the EKF, catching decimeter (~15–50 cm) false holds in one shot.
+- **Single-epoch instantaneous disjoint subset fix:** Run stateless (`ARMODE_INST`-style) integer AR on a disjoint constellation or frequency subset (e.g., validating a GPS+BDS hold with a fresh 1-epoch Galileo `E1+E5a+E6` fix, or an L1/L2 hold with `L5/E5a/B2a + E6/B3I`) when sky visibility permits, giving a zero-history ~5–10 cm consistency check.
+- **Ambiguity-free TDCP / Doppler displacement check (adjacent-epoch):** Compare held trajectory displacement `r_held(t) - r_held(t-1)` against Time-Differenced Carrier Phase (`Δφ`, which cancels integer ambiguities completely) and Doppler velocity `v(t)` to expose slow false-hold drift (~10–30 cm over seconds as satellite geometry rotates) without relying on any ambiguity state—pairing naturally with Phase 4's `udpos()` TDCP integration.
+
+---
+
+## 9. Per-Satellite Hardware, Clock & Orbit-Class Modeling (Future Phase)
+
+**Current gap:**
+- Weighting, SSR age inflation, reference-satellite selection, and ambiguity resolution treat all satellites within a constellation identically (no distinction between satellite blocks, clock payloads, or `GEO`/`IGSO`/`MEO` orbit classes).
+
+**Hardware Characteristics to Leverage (Most Impactful in SPP / PPP / HAS-PPP & Long-Baseline RTK):**
+- **GPS (`Block IIR / IIR-M / IIF / III`):** Account for the ~10–20 cm eclipse-driven L5 thermal Inter-Frequency Clock Bias (IFCB) on `Block IIF` (which `Block III` eliminated), and weight newer Rubidium clocks (`Block III`) tighter than older `IIR`/`IIF` or Cesium-clocked vehicles.
+- **Galileo (`IOV` vs. `FOC` vs. Eccentric `E14/E18`):** Differentiate `FOC` Passive Hydrogen Maser (PHM) payloads (low SSR clock growth over 300 s HAS latency) from backup Rubidium (`RAFS`), lower-power `IOV`, and eccentric `E14`/`E18` orbits.
+- **BeiDou (`BDS-2` vs. `BDS-3`; `GEO / IGSO / MEO`):** Strongly downweight `GEO` orbits (stationary geometry, ~1–2 m broadcast orbit error) and `BDS-2` satellite-induced elevation code bias relative to `BDS-3 MEO` (`B1C/B2a/B3I`).
+- **GLONASS (`GLONASS-M` vs. `GLONASS-K/K2`):** Downweight older Cesium `GLONASS-M` clocks and inflate SSR latency variance faster relative to newer `K`/`K2` payloads.
+
+**Non-Stale Three-Source Architecture (No Hardcoded PRN Tables):**
+1. **ANTEX metadata (`igs20.atx`):** Resolve active satellite block/type strings (`BLOCK IIIA`, `BLOCK IIF`, `GALILEO-1/2`, `BEIDOU-3M/3G`, etc.) by PRN and epoch date from `pcvs_t`.
+2. **Broadcast / SSR health & accuracy indices (`URA` / `SISA`):** Track real-time orbit/clock degradation and clock switches (e.g., PHM → RAFS).
+3. **Online empirical residual monitoring:** Continuously inflate per-SV variance when individual post-fit innovations exceed peer satellites, and apply the combined hardware/quality score to `varerr()`, SSR age scaling, DD/BS reference-satellite ranking, and Partial-AR prioritization.
+
+
 
