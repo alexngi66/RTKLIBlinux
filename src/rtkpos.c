@@ -2385,6 +2385,7 @@ extern void rtkinit(rtk_t *rtk, const prcopt_t *opt)
     rtk->initial_mode=rtk->opt.mode;
     rtk->sol.thres=(float)opt->thresar[0];
     rtk->intpres_nb=0;
+    rtk->ppp_fb=NULL;
 }
 /* free rtk control ------------------------------------------------------------
 * free memory for rtk control struct
@@ -2400,6 +2401,99 @@ extern void rtkfree(rtk_t *rtk)
     free(rtk->P ); rtk->P =NULL;
     free(rtk->xa); rtk->xa=NULL;
     free(rtk->Pa); rtk->Pa=NULL;
+    if (rtk->ppp_fb) {
+        rtkfree((rtk_t *)rtk->ppp_fb);
+        free(rtk->ppp_fb);
+        rtk->ppp_fb=NULL;
+    }
+}
+/* check if valid SSR orbit+clock exists for >= 4 rover satellites ----------*/
+static int has_valid_ssr(const obsd_t *obs, int nu, const nav_t *nav)
+{
+    int i,n_ssr=0;
+
+    for (i=0;i<nu&&i<MAXOBS;i++) {
+        int sat=obs[i].sat;
+        if (sat<=0||sat>MAXSAT) continue;
+        if (nav->ssr[sat-1].t0[0].time==0||nav->ssr[sat-1].t0[1].time==0) continue;
+        if (fabs(timediff(obs[i].time,nav->ssr[sat-1].t0[0]))>300.0||
+            fabs(timediff(obs[i].time,nav->ssr[sat-1].t0[1]))>300.0) continue;
+        n_ssr++;
+    }
+    return n_ssr>=4;
+}
+/* automatic RTK-to-HAS-PPP fallback on base station outage ------------------*/
+static int rtk_ppp_fallback(rtk_t *rtk, const obsd_t *obs, int nu,
+                            const nav_t *nav)
+{
+    rtk_t *fb;
+    prcopt_t popt;
+    int i,j,fresh;
+
+    if (!has_valid_ssr(obs,nu,nav)) return 0;
+
+    if (!rtk->ppp_fb) {
+        if (!(rtk->ppp_fb=calloc(1,sizeof(rtk_t)))) return 0;
+        popt=rtk->opt;
+        popt.mode=(rtk->opt.mode==PMODE_STATIC||
+                   rtk->opt.mode==PMODE_STATIC_START||
+                   rtk->opt.mode==PMODE_FIXED)?PMODE_PPP_STATIC:PMODE_PPP_KINEMA;
+        if (popt.sateph!=EPHOPT_SSRAPC&&popt.sateph!=EPHOPT_SSRCOM) {
+            popt.sateph=EPHOPT_SSRAPC;
+        }
+        if (popt.ionoopt!=IONOOPT_IFLC&&popt.ionoopt!=IONOOPT_EST) {
+            popt.ionoopt=IONOOPT_EST;
+        }
+        if (popt.tropopt<TROPOPT_EST) {
+            popt.tropopt=TROPOPT_EST;
+        }
+        popt.modear=ARMODE_OFF;
+        rtkinit((rtk_t *)rtk->ppp_fb,&popt);
+    }
+    fb=(rtk_t *)rtk->ppp_fb;
+    fresh=(fb->sol.time.time==0||fabs(timediff(obs[0].time,fb->sol.time))>30.0);
+    if (fresh) {
+        double var_seed=(rtk->sol.stat==SOLQ_FIX||rtk->sol.stat==SOLQ_FLOAT)?
+                        SQR(0.5):VAR_POS;
+        fb->sol=rtk->sol;
+        fb->sol.time=obs[0].time;
+        fb->tt=rtk->tt;
+        if (norm(rtk->sol.rr,3)>0.0) {
+            for (i=0;i<3;i++) initx(fb,rtk->sol.rr[i],var_seed,i);
+        }
+        for (i=0;i<MAXSAT;i++) {
+            for (j=0;j<2;j++) fb->ssat[i].azel[j]=rtk->ssat[i].azel[j];
+        }
+    }
+    else {
+        fb->tt=timediff(obs[0].time,fb->sol.time);
+        fb->sol.time=obs[0].time;
+        for (i=0;i<MAXSAT;i++) {
+            if (fb->ssat[i].azel[1]<=0.0&&rtk->ssat[i].azel[1]>0.0) {
+                fb->ssat[i].azel[0]=rtk->ssat[i].azel[0];
+                fb->ssat[i].azel[1]=rtk->ssat[i].azel[1];
+            }
+        }
+    }
+    for (i=0;i<MAXSAT;i++) fb->ssat[i].vs=0;
+    for (i=0;i<nu&&i<MAXOBS;i++) {
+        int sat=obs[i].sat;
+        if (sat>0&&sat<=MAXSAT) fb->ssat[sat-1].vs=1;
+    }
+    pppos(fb,obs,nu,nav);
+    rtk->sol=fb->sol;
+    for (i=0;i<MAXSAT;i++) {
+        rtk->ssat[i].vs=fb->ssat[i].vs;
+        for (j=0;j<2;j++) rtk->ssat[i].azel[j]=fb->ssat[i].azel[j];
+        for (j=0;j<rtk->opt.nf;j++) {
+            rtk->ssat[i].resp[j]=fb->ssat[i].resp[j];
+            rtk->ssat[i].resc[j]=fb->ssat[i].resc[j];
+            rtk->ssat[i].vsat[j]=fb->ssat[i].vsat[j];
+            rtk->ssat[i].fix[j] =fb->ssat[i].fix[j];
+        }
+    }
+    rtk->epoch++;
+    return 1;
 }
 /* precise positioning ---------------------------------------------------------
 * input observation data and navigation message, compute rover position by
@@ -2523,11 +2617,22 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         outsolstat(rtk,nav);
         return 1;
     }
-    /* check number of data of base station */
-    if (nr==0) {
-        errmsg(rtk,"no base station observation data for rtk\n");
-        outsolstat(rtk,nav);
-        return 1;
+    /* check base outage (nr==0 or stale base > maxtdiff) */
+    if (nr==0||(opt->mode>=PMODE_DGPS&&opt->mode<=PMODE_FIXED&&
+        opt->mode!=PMODE_MOVEB&&opt->maxtdiff>0.0&&
+        fabs(timediff(obs[0].time,obs[nu].time))>opt->maxtdiff)) {
+        if (opt->mode>=PMODE_DGPS&&opt->mode<=PMODE_FIXED&&
+            rtk_ppp_fallback(rtk,obs,nu,nav)) {
+            trace(3,"rtkpos  : base outage, using HAS-PPP fallback (Q=%d)\n",
+                  rtk->sol.stat);
+            outsolstat(rtk,nav);
+            return 1;
+        }
+        if (nr==0) {
+            errmsg(rtk,"no base station observation data for rtk\n");
+            outsolstat(rtk,nav);
+            return 1;
+        }
     }
     if (opt->mode==PMODE_MOVEB) { /*  moving baseline */
         /* estimate position/velocity of base station,

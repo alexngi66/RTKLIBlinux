@@ -107,14 +107,14 @@
 #define NC(opt)     (NSYS)
 #define NT(opt)     ((opt)->tropopt<TROPOPT_EST?0:((opt)->tropopt==TROPOPT_EST?1:3))
 #define NI(opt)     ((opt)->ionoopt==IONOOPT_EST?MAXSAT:0)
-#define ND(opt)     ((opt)->nf>=3?1:0)
+#define ND(opt)     (((opt)->ionoopt!=IONOOPT_IFLC&&(opt)->nf>=3)?(NSYS*(opt)->nf):0)
 #define NR(opt)     (NP(opt)+NC(opt)+NT(opt)+NI(opt)+ND(opt))
 #define NB(opt)     (NF(opt)*MAXSAT)
 #define NX(opt)     (NR(opt)+NB(opt))
 #define IC(s,opt)   (NP(opt)+(s))
 #define IT(opt)     (NP(opt)+NC(opt))
 #define II(s,opt)   (NP(opt)+NC(opt)+NT(opt)+(s)-1)
-#define ID(opt)     (NP(opt)+NC(opt)+NT(opt)+NI(opt))
+#define ID(s,f,opt) (NP(opt)+NC(opt)+NT(opt)+NI(opt)+(s)*(opt)->nf+(f))
 #define IB(s,f,opt) (NR(opt)+MAXSAT*(f)+(s)-1)
 
 /* standard deviation of state -----------------------------------------------*/
@@ -675,6 +675,38 @@ static void udtrop_ppp(rtk_t *rtk)
         }
     }
 }
+/* initialize vertical L1 ionospheric prior (m) and variance (m^2) -----------*/
+static int init_iono_prior(gtime_t time, const double *pos, const double *azel,
+                           const nav_t *nav, double *vion, double *vvar)
+{
+    double dion=0.0,var=0.0,mf;
+
+    if (azel[1]<=0.0) return 0;
+    if ((mf=ionmapf(pos,azel))<=0.0) return 0;
+
+    if (ionvtec(time,nav,pos,azel,FREQL1,&dion,&var)&&var>0.0) {
+        *vion=dion/mf;
+        *vvar=MAX(var/SQR(mf),SQR(0.5));
+        return 1;
+    }
+    if (pos[2]>=-100.0&&sbsioncorr(time,nav,pos,azel,&dion,&var)&&var>0.0) {
+        *vion=dion/mf;
+        *vvar=MAX(var/SQR(mf),SQR(1.5));
+        return 2;
+    }
+    if (nav->nt>0&&iontec(time,nav,pos,azel,1,&dion,&var)&&var>0.0) {
+        *vion=dion/mf;
+        *vvar=MAX(var/SQR(mf),SQR(1.0));
+        return 3;
+    }
+    if (nav->ion_gps[0]!=0.0||nav->ion_gps[2]!=0.0) {
+        dion=ionmodel(time,nav->ion_gps,pos,azel);
+        *vion=dion/mf;
+        *vvar=MAX(SQR(*vion*ERR_BRDCI),SQR(5.0));
+        return 4;
+    }
+    return 0;
+}
 /* temporal update of ionospheric parameters ---------------------------------*/
 static void udiono_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 {
@@ -703,38 +735,42 @@ static void udiono_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         j=II(sat,&rtk->opt);
         if (rtk->x[j]==0.0) {
             /* initialize ionosphere delay estimates if zero */
-            int f1,f2;
+            int f1,f2,psrc;
             ecef2pos(rtk->sol.rr,pos);
             azel=rtk->ssat[sat-1].azel;
-            if (!sel_iflc_pair(obs+i,nav,&rtk->opt,&f1,&f2)) continue;
-            if (testsnr(0,f1,azel[1],obs[i].SNR[f1],&rtk->opt.snrmask)) continue;
-            freq1=sat2freq(sat,obs[i].code[f1],nav);
-            freq2=sat2freq(sat,obs[i].code[f2],nav);
-            if (freq1==0.0) continue;
-            if (obs[i].P[f1]==0.0||obs[i].P[f2]==0.0||freq2==0.0||
-                    testsnr(0,f2,azel[1],obs[i].SNR[f2],&rtk->opt.snrmask)) {
-                continue;
+            psrc=init_iono_prior(obs[i].time,pos,azel,nav,&ion,&var);
+            if (psrc==0) {
+                if (!sel_iflc_pair(obs+i,nav,&rtk->opt,&f1,&f2)) continue;
+                if (testsnr(0,f1,azel[1],obs[i].SNR[f1],&rtk->opt.snrmask)) continue;
+                freq1=sat2freq(sat,obs[i].code[f1],nav);
+                freq2=sat2freq(sat,obs[i].code[f2],nav);
+                if (freq1==0.0) continue;
+                if (obs[i].P[f1]==0.0||obs[i].P[f2]==0.0||freq2==0.0||
+                        testsnr(0,f2,azel[1],obs[i].SNR[f2],&rtk->opt.snrmask)) {
+                    continue;
+                }
+                /* use pseudorange difference adjusted by freq for initial estimate */
+                int sys=satsys(sat,NULL);
+                double P0_corr=obs[i].P[f1];
+                double Pf_corr=obs[i].P[f2];
+                if (rtk->opt.sateph==EPHOPT_SSRAPC||rtk->opt.sateph==EPHOPT_SSRCOM) {
+                    /* apply SSR correction */
+                    P0_corr-=nav->ssr[obs[i].sat-1].cbias[obs[i].code[f1]-1];
+                    Pf_corr-=nav->ssr[obs[i].sat-1].cbias[obs[i].code[f2]-1];
+                }
+                else {   /* apply code bias corrections from file */
+                    P0_corr-=code2bias(nav,sys,sat,obs[i].code[f1],1);
+                    Pf_corr-=code2bias(nav,sys,sat,obs[i].code[f2],1);
+                }
+                ion=(P0_corr-Pf_corr)/(SQR(FREQL1/freq1)-SQR(FREQL1/freq2));
+                trace(3,"P1=%.3f P2=%.3f frq1=%.1f frq2=%.1f\n",obs[i].P[f1],obs[i].P[f2],freq1,freq2);
+                var=VAR_IONO;
+                /* adjust delay estimate by path length */
+                ion/=ionmapf(pos,azel);
             }
-            /* use pseudorange difference adjusted by freq for initial estimate */
-            int sys=satsys(sat,NULL);
-            double P0_corr=obs[i].P[f1];
-            double Pf_corr=obs[i].P[f2];
-            if (rtk->opt.sateph==EPHOPT_SSRAPC||rtk->opt.sateph==EPHOPT_SSRCOM) {
-                /* apply SSR correction */
-                P0_corr-=nav->ssr[obs[i].sat-1].cbias[obs[i].code[f1]-1];
-                Pf_corr-=nav->ssr[obs[i].sat-1].cbias[obs[i].code[f2]-1];
-            }
-            else {   /* apply code bias corrections from file */
-                P0_corr-=code2bias(nav,sys,sat,obs[i].code[f1],1);
-                Pf_corr-=code2bias(nav,sys,sat,obs[i].code[f2],1);
-            }
-            ion=(P0_corr-Pf_corr)/(SQR(FREQL1/freq1)-SQR(FREQL1/freq2));
-            trace(3,"P1=%.3f P2=%.3f frq1=%.1f frq2=%.1f\n",obs[i].P[f1],obs[i].P[f2],freq1,freq2);
-            var=VAR_IONO;
-            /* adjust delay estimate by path length */
-            ion/=ionmapf(pos,azel);
+            if (fabs(ion)<1E-4) ion=1E-4;
             initx(rtk,ion,var,j);
-            trace(3,"ion init: sat=%d ion=%.4f var=%.1f\n",sat,ion,var);
+            trace(3,"ion init: sat=%d src=%d ion=%.4f var=%.2f\n",sat,psrc,ion,var);
         }
         else { /* temporal update */
             sinel=sin(MAX(rtk->ssat[sat-1].azel[1],5.0*D2R));
@@ -743,15 +779,21 @@ static void udiono_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         }
     }
 }
-/* temporal update of L5-receiver-dcb parameters -----------------------------*/
+/* temporal update of multi-band receiver IFB/DCB parameters ----------------*/
 static void uddcb_ppp(rtk_t *rtk)
 {
-    int i=ID(&rtk->opt);
+    int s,f,i;
 
     trace(3,"uddcb_ppp:\n");
 
-    if (rtk->x[i]==0.0) {
-        initx(rtk,1E-6,VAR_DCB,i);
+    if (ND(&rtk->opt)<=0) return;
+    for (s=0;s<NSYS;s++) {
+        for (f=0;f<rtk->opt.nf;f++) {
+            i=ID(s,f,&rtk->opt);
+            if (rtk->x[i]==0.0) {
+                initx(rtk,1E-6,VAR_DCB,i);
+            }
+        }
     }
 }
 /* temporal update of phase biases -------------------------------------------*/
@@ -867,8 +909,8 @@ static void udstate_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     if (rtk->opt.ionoopt==IONOOPT_EST) {
         udiono_ppp(rtk,obs,n,nav);
     }
-    /* temporal update of L5-receiver-dcb parameters */
-    if (rtk->opt.nf>=3) {
+    /* temporal update of multi-band receiver IFB/DCB parameters */
+    if (ND(&rtk->opt)>0) {
         uddcb_ppp(rtk);
     }
     /* temporal update of phase-bias */
@@ -954,6 +996,7 @@ static int model_iono(gtime_t time, const double *pos, const double *azel,
         return sbsioncorr(time,nav,pos,azel,dion,var);
     }
     if (opt->ionoopt==IONOOPT_TEC) {
+        if (ionvtec(time,nav,pos,azel,FREQL1,dion,var)) return 1;
         return iontec(time,nav,pos,azel,1,dion,var);
     }
     if (opt->ionoopt==IONOOPT_BRDC) {
@@ -1028,6 +1071,12 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
         corr_meas(obs+i,nav,azel+i*2,&rtk->opt,dantr,dants,
                   rtk->ssat[sat-1].phw,L,P,&Lc,&Pc);
 
+        /* anchor receiver clock + iono to dual-freq primary pair; 3rd+ bands get IFB */
+        int if1=-1,if2=-1;
+        if (opt->ionoopt!=IONOOPT_IFLC&&ND(opt)>0) {
+            sel_iflc_pair(obs+i,nav,opt,&if1,&if2);
+        }
+
         /* stack phase and code residuals {L1,P1,L2,P2,...} */
         for (j=0;j<2*NF(opt);j++) {
             double C=0.0;
@@ -1059,6 +1108,7 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
                 case SYS_IRN: k=4; break;
                 default:      k=0; break;
             }
+            int sys_i=k<NSYS?k:0;
             cdtr=x[IC(k,opt)];
             if (H) {
                 H[IC(k,opt)+nx*nv]=1.0;
@@ -1076,9 +1126,11 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
                  * mapping function. */
                 if (H) H[II(sat,opt)+nx*nv]=C*ionmapf(pos,azel+i*2);
             }
-            if (frq==2&&code==1) { /* L5-receiver-dcb */
-                dcb+=rtk->x[ID(opt)];
-                if (H) H[ID(opt)+nx*nv]=1.0;
+            if (opt->ionoopt!=IONOOPT_IFLC&&ND(opt)>0&&code==1&&
+                if1>=0&&if2>=0&&frq!=if1&&frq!=if2&&frq<opt->nf) {
+                int id=ID(sys_i,frq,opt);
+                dcb+=x[id];
+                if (H) H[id+nx*nv]=1.0;
             }
             if (code==0) { /* phase bias */
                 if ((bias=x[IB(sat,frq,opt)])==0.0) continue;

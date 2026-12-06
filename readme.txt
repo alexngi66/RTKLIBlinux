@@ -1,13 +1,7 @@
-RTKLIB-EX (previously RTKLIB demo5): A version of RTKLIB optimized for low cost GNSS receivers (single, dual, or triple frequency), especially u-blox receivers and based on RTKLIB 2.4.3. This software is provided “AS IS” without any warranties of any kind so please be careful, especially if using it in any kind of real-time application. 
-
-Releases and pre-releases for Windows executables are available at https://github.com/rtklibexplorer/RTKLIB/releases 
-
-Tutorials for this code, and sample GPS data sets are available at http://rtkexplorer.com/  
-
-The latest version of the user manual is at: https://rtkexplorer.com/pdfs/manual_demo5.pdf
-
+RTKLIB-EX: A version of RTKLIB optimized for low cost GNSS receivers (single, dual, or triple frequency), especially u-blox receivers and based on RTKLIB 2.4.3. This software is provided “AS IS” without any warranties of any kind so please be careful, especially if using it in any kind of real-time application. 
+All the latest features were done by google antigravity using neon and hydrogen models and recordings based in Switzerland.
    
-WINDOWS: To build and install code for with Windows Embarcadero compiler:
+WINDOWS: To build and install code for with Windows Embarcadero compiler
 
 GUIs: 
 1) Build executables with app/winapp/rtklib_winapp.groupproj project file 
@@ -49,25 +43,28 @@ Qt5/6 modules required for GUI:
 6) install deb package
  > sudo dpkg -i rtklib-2.5.0-EXLINUX-Linux.deb
 
-LINUX: To build and install code (DEPRECATED)
-
 CUIs:
-1) cd app/consapp/<appName>/gcc
-2) make
+1) make -C app/consapp clean
+2) make -C app/consapp  # to build but not install
+3) sudo make -C app/consapp install # install to /usr/local/bin
+4) make -C app/consapp install BINDIR="$HOME/.local/bin" # install for local user
 
-GUIs (Qt based): (QTcreator community edition use and selected 6.4.2 tool chain)
+alternatively, put executables in bin/ directory
+1) cmake -B build
+2) cmake --build build --target rnx2rtkp convbin pos2kml rtkrcv str2str -j$(nproc)
+
+GUIs (Qt based): (QTcreator community edition use and selected 6.4.2 tool chain or qmake6)
 1) Make sure path for qmake is in the path with .bashrc export PATH="/path/Tools/version/gcc_64/bin:$PATH"
 2) cd app/qtapp
 3) qmake qtapp.pro # creates makefile
 4) make
 5) ./install_qtapp
 
-Windows binaries can be found on the release page.
-Pre-complied linux packages are available at https://build.opensuse.org/package/show/home:ReimannJens/rtklib-qt.
+alternatively, put executables in bin directory
+1) cmake -B build
+2) cmake --build build --target rtkconv_qt rtkget_qt rtklaunch_qt rtknavi_qt rtkplot_qt rtkpost_qt srctblbrows_qt strsvr_qt -j$(nproc)
 
-The last step will copy the compiled executables into a new directory RTKLIB_bin next to the rtklib source directory.
-
-BENCHMARKS:
+BENCHMARKS for RTK regression testing for devices other than X20P:
 For evaluation and comparison purposes, config files (septentrio_urban.conf, f9p_urban.conf, trimble_urban.conf) are included in the data/config folder for real-time compatible solutions for the PPC-Dataset and UrbanNav Tokyo benchmarks.  Both benchmark datasets are available on Github.  Results with the latest code as of 8/24/26 using the PPC_Dataset offficial scoring for both benchmarks are:
 
 Results: PPC-Dataset
@@ -86,7 +83,6 @@ Results: UrbanNav Tokyo
     Trimble Shinjuku: 72.1%
     Overall score:  75.7% 
 
-For more information on running the benchmarks, see https://rtklibexplorer.wordpress.com/2026/07/09/benchmarking-rtk-solutions-with-the-ppc-dataset/ and https://rtklibexplorer.wordpress.com/2026/08/31/updates-to-urban-rtk-benchmarking-with-rtklib/
 
 For more typical, post-processed, less severe RTK conditions, the f9p_ppk.conf config file in the same folder is recommended.
 
@@ -98,6 +94,12 @@ ALL-BAND MULTI-GNSS & u-blox ZED-X20P SUPPORT (Phase 1):
 - u-blox ZED-X20P UBX-RXM-SFRBX decoders for BDS-3 B-CNAV1 (B1C) & B-CNAV2 (B2a) with Adot/ndot orbit propagation and merged tgd[0..5], Galileo E6-B C/NAV HAS pages (CRC-24Q), full Galileo E1-B I/NAV words + 40-bit OSNMA hook, and GPS/QZSS CNAV (MT30/MT33); scoped BDS GEO +0.5-cycle shift to legacy B1I/B2I only; and read-only UBX-MON-RF / UBX-RXM-COR telemetry.
 
 GALILEO HAS E6-B & FLOAT HAS-PPP (Phase 2A + 2B):
-- Native GF(2^8) systematic Reed-Solomon RS(255,32) Galileo E6-B HAS MT1 decoder (src/gal_has.c) for GPS + Galileo orbit, clock (full-set and sub-set), and signal code bias corrections.
+- Native GF(2^8) systematic Reed-Solomon RS(255,32) Galileo E6-B HAS MT1 decoder (src/gal_has.c) for GPS + Galileo orbit, clock (full-set and sub-set), and signal code bias corrections, implemented from the European Union Galileo HAS SIS ICD (Issue 1.0, May 2022) on top of upstream RTKLIB (T. Takasu) and RTKLIB-EX (rtklibexplorer).
 - Real-time SSR ingestion in rtkrcv (update_ssr() in src/rtksvr.c) alongside standard RTCM3 SSR streams, and offline RTCM3 SSR export via convbin -ssr <file> (MT 1060/1059 GPS and 1243/1242 Galileo in src/convrnx.c) for native rnx2rtkp PPP replay.
 - HAS 300 s validity interval support and automatic Galileo I/NAV ephemeris selection when matching SSR IODnav in satpos_ssr()/seleph() (src/ephemeris.c), eliminating F/NAV-vs-I/NAV BGD clock steps.
+
+GALILEO HAS IONOSPHERIC PRIORS, MULTI-BAND PPP-AR & FALLBACK (Phase 2C + 2D):
+- Hierarchical ionospheric initialization in src/ppp.c (udiono_ppp()/model_iono()): SSR VTEC (ionvtec()) -> SBAS/EGNOS/WAAS IGP grid (sbsioncorr()) -> IONEX (iontec()) -> broadcast Klobuchar (ionmodel()) prior to dual-frequency code fallback.
+- Expanded per-(constellation, frequency) receiver IFB estimation (ND(opt) = NSYS * nf in src/ppp.c) anchored to each satellite's sel_iflc_pair() primary bands so 3rd+ bands (L5, E6, B3I) estimate independent IFBs cleanly.
+- Between-satellite EWL -> WL -> NL (lambda()) PPP ambiguity resolution in src/ppp_ar.c for both uncombined (IONOOPT_EST) and ionosphere-free (IONOOPT_IFLC) modes across GPS, Galileo, and BeiDou (gated by SSR phase bias t0[5] by default; opt-in -AR_NOPBIAS for experimental best-effort fixing without phase biases).
+- Automatic RTK-to-HAS-PPP fallback in src/rtkpos.c (rtk_ppp_fallback()): seamlessly switches to HAS-PPP (Q=6) seeded from the last RTK position during base station outages (nr == 0 or age > pos2-maxage) whenever >= 4 rover satellites have valid SSR corrections, and resumes RTK when base data returns.

@@ -60,20 +60,16 @@ Notes on potential enhancements to the RTK positioning engine (`src/rtkpos.c`, `
 
 ## 4. Galileo HAS (High Accuracy Service) Integration
 
-**Implemented in Phase 2A + 2B (`src/gal_has.c`, `src/ephemeris.c`, `src/rtksvr.c`, `src/convrnx.c`):**
-- Native `GF(2^8)` systematic `RS(255,32)` E6-B C/NAV decoder & MT1 Mask/Orbit/Clock/Code-Bias parser populating `nav->ssr[]` (`gal_has.c`).
-- Live SSR ingestion in `rtkrcv` (`rtksvr.c`), offline RTCM3 SSR (`1060`/`1059`/`1243`/`1242`) export via `convbin -ssr`, `300 s` HAS validity handling, and automatic Galileo `I/NAV` (`IODnav`) matching in `satpos_ssr()` / `seleph()`.
+**Implemented in Phase 2A–2D (`src/gal_has.c`, `src/ephemeris.c`, `src/rtksvr.c`, `src/convrnx.c`, `src/ppp.c`, `src/ppp_ar.c`, `src/rtkpos.c`):**
+- Native `GF(2^8)` systematic `RS(255,32)` E6-B C/NAV decoder & MT1 Mask/Orbit/Clock/Code-Bias parser populating `nav->ssr[]` (`gal_has.c`), live SSR ingestion in `rtkrcv` (`rtksvr.c`), `convbin -ssr` RTCM3 export (`convrnx.c`), `300 s` HAS validity, and Galileo `I/NAV` matching (`ephemeris.c`).
+- Hierarchical `ionvtec()` -> `sbsioncorr()` (SBAS/EGNOS/WAAS) -> `iontec()` -> Klobuchar initialization in `ppp.c`, anchored per-(constellation, frequency) IFBs (`ND(opt)`), EWL/WL/NL `ppp_ar.c` (`pbias`-gated with `-AR_NOPBIAS` opt-in), and automatic RTK-to-HAS-PPP base-outage fallback (`rtkpos.c`).
 
-**Remaining gaps (Phase 2C + 2D):**
-- Unlike SBAS (`EPHOPT_SBAS`, `IONOOPT_SBAS`), `pntpos` does not yet apply HAS corrections for tight SPP initialization.
-- `ionvtec()` and an SBAS/EGNOS/WAAS coarse ionospheric grid prior are not yet wired into `ppp.c`, `ND(opt)` handles only 1 receiver DCB state, `ppp_ar.c` is still a stub, and no RTK base-outage fallback to HAS-PPP exists yet.
-
-**Ideas (Phase 2C + 2D):**
-- **Improved SPP / initialization (`pntpos`):** Apply HAS orbit, clock, and code bias corrections to tighten the initial rover/base position estimate and reduce `posvar` earlier for faster AR gating.
-- **SBAS + VTEC ionospheric prior & multi-band PPP-AR:** Wire `ionvtec()` plus SBAS/EGNOS/WAAS coarse ionospheric grid priors into `ppp.c`, expand `ND(opt)` IFBs, and implement EWL/WL/NL fixing in `ppp_ar.c`.
-- **Long-baseline RTK & outage fallback:**
-  - On medium/long baselines, accurate HAS orbits reduce residual orbital errors in `ddres()`.
-  - During base-station data outages (`nr == 0` or `age > maxtdiff`), fall back smoothly to HAS-aided PPP (`ppp.c`) instead of dropping to standalone SPP.
+**Remaining gaps & future ideas (post-Phase 2):**
+- **Improved SPP / initialization (`pntpos`):** Unlike SBAS (`EPHOPT_SBAS`, `IONOOPT_SBAS`), `pntpos()` does not yet apply HAS orbit, clock, and code bias corrections for tighter standalone initialization.
+- **Ongoing Soft Ionospheric Constraint for Uncombined `est-stec` PPP (`src/ppp.c`):**
+  - *Problem:* Currently `est-stec` uses `ionvtec()` / `sbsioncorr()` only for one-shot initialization, so float `est-stec` converges more slowly than `IFLC` under HAS SL1 (`cbias`-only). However, naively adding an absolute `sbsioncorr()` / `ionvtec()` pseudo-measurement every epoch causes two issues: (1) uncombined `II(sat)` absorbs the receiver's 1–5 m hardware DCB (`L1–L2` / `E1–E5a`) while EGNOS/VTEC reflects only the pure physical ionosphere, leaking bias into height/clock/ambiguities; and (2) time-correlated 1 m EGNOS/VTEC errors applied at 1 Hz cause the EKF to over-average (`√N`) and override mm-level dual-frequency carrier phase in steady state.
+  - *Idea:* Apply an ongoing soft constraint **only on between-satellite ionospheric differences** (`I(sat) - I(ref)` per constellation, canceling receiver DCBs) with a **throttled / fading variance** (e.g., applied every 30–60 s or weighted with inflated grid uncertainty only while position/ambiguity covariance is unconverged, fading out once carrier phase converges).
+- **HAS Service Level 2 (`pbias`) & Long-Baseline Tuning:** Benchmark `ppp_ar.c` EWL/WL/NL fixing once live HAS SL2 or IGS SSR phase-bias streams are logged, and evaluate HAS-aided long-baseline RTK `ddres()` orbit-error reduction.
 
 ---
 

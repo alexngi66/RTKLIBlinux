@@ -12,11 +12,14 @@ This is RTKLIB-EX-LINUX, a fork of RTKLIB optimized for low-cost GNSS receivers 
 - `sel_primary_freq()` and `sel_iflc_pair()` (`src/rtkcmn.c`) dynamically select available primary and ionosphere-free bands across `pntpos.c`, `rtkpos.c`, and `ppp.c` (supporting `B1C`-only BeiDou-3 and `E1/E5a/E6` Galileo without `E5b`).
 - `src/rcvraw.c` and `src/rcv/ublox.c` decode BDS-3 `B-CNAV1`/`B-CNAV2` (`Adot`/`ndot` applied in `eph2pos()`, merged `tgd[0..5]`), GPS/QZSS CNAV (MT30/MT33), Galileo E6-B C/NAV HAS pages, full E1-B I/NAV + 40-bit OSNMA hooks, and read-only `UBX-MON-RF` / `UBX-RXM-COR` telemetry, with the BDS GEO `+0.5`-cycle shift scoped strictly to legacy `B1I`/`B2I`.
 
-### Galileo HAS E6-B & Float HAS-PPP (Phase 2A + 2B)
+### Galileo HAS E6-B, Ionospheric Priors & Multi-Band PPP-AR (Phase 2A–2D)
 
 - `src/gal_has.c` implements a native GF(2^8) systematic Reed–Solomon `RS(255,32)` erasure decoder and MT1 Mask/Orbit/Clock/Code-Bias parser for Galileo E6-B HAS pages (`gal_has_decode_page()`), populating `raw->nav.ssr[]` cleanly (`ret == 10`).
 - Real-time `rtkrcv` (`src/rtksvr.c` `update_ssr()`) consumes live `raw->nav.ssr[]` updates from UBX E6-B streams, while `convbin -ssr <file>` (`src/convrnx.c`, `app/consapp/convbin/convbin.c`) exports decoded corrections as standard RTCM3 SSR (`1060`/`1059` GPS and `1243`/`1242` Galileo) for `rnx2rtkp` replay.
 - `src/ephemeris.c` (`satpos_ssr()` / `seleph()`) honors HAS `300 s` SSR validity intervals and enforces Galileo `I/NAV` (`code & (1<<9)`) when matching `ssr->iode` (avoiding ~50 cm `F/NAV`-vs-`I/NAV` BGD clock steps).
+- `src/ppp.c` wires a hierarchical ionospheric prior (`ionvtec()` -> SBAS/EGNOS/WAAS `sbsioncorr()` -> `iontec()` -> Klobuchar `ionmodel()`) into `udiono_ppp()` and `model_iono()`, and expands uncombined receiver IFBs (`ND(opt) = NSYS * nf`) anchored per-constellation to `sel_iflc_pair()`.
+- `src/ppp_ar.c` implements between-satellite EWL -> WL -> NL (`lambda()`) ambiguity resolution for both `IONOOPT_EST` and `IONOOPT_IFLC` (gated on SSR `pbias` `t0[5]` by default; `-AR_NOPBIAS` enables experimental best-effort AR without `pbias`).
+- `src/rtkpos.c` (`rtk_t.ppp_fb`, `rtk_ppp_fallback()`) automatically falls back from RTK to HAS-PPP (`Q=6`) on base outage (`nr == 0` or stale base `> maxtdiff`) whenever `>= 4` observed rover satellites have valid SSR.
 
 ### Build System
 

@@ -1244,6 +1244,7 @@ typedef struct {        /* RTK control/result type */
     int epoch;          /* epoch number */
     int intpres_nb;     /* Time interpolation of residuals, number of previous base observations */
     obsd_t intpres_obsb[MAXOBS]; /* Time interpolation of residuals, previous base observations */
+    void *ppp_fb;       /* fallback PPP control struct for RTK base outage */
 } rtk_t;
 
 typedef struct {        /* Galileo E6-B C/NAV HAS page */
