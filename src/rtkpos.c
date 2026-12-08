@@ -71,6 +71,7 @@
 #define INIT_ZWD    0.15     /* initial zwd (m) */
 
 #define GAP_RESION  120      /* gap to reset ionosphere parameters (epochs) */
+#define ZWD_PRIOR_PVAR_GATE 0.25 /* pos variance gate for 6C rel-ZWD prior (m^2) */
 
 #define TTOL_MOVEB  (1.0+2*DTTOL)
                              /* time sync tolerance for moving-baseline (s) */
@@ -705,14 +706,37 @@ static void udion(rtk_t *rtk, double tt, double bl, const int *sat, int ns)
     }
     for (i=0;i<ns;i++) {
         j=II(sat[i],&rtk->opt);
+        el=MAX(rtk->ssat[sat[i]-1].azel[1],5.0*D2R);
 
         if (rtk->x[j]==0.0) {
             /* initialize ionospheric delay state */
-            initx(rtk,1E-6,SQR(rtk->opt.std[1]*bl/1E4),j);
+            double var0=SQR(rtk->opt.std[1]*MAX(bl,1e3)/1E4);
+            if (rtk->opt.longbase_ar) {
+                var0=MIN(MAX(var0,SQR(0.02)),SQR(2.5));
+            }
+            initx(rtk,1E-6,var0,j);
+        }
+        else if (rtk->opt.longbase_ar&&bl>=1000.0) {
+            /* Phase 6C: first-order Gauss-Markov (OU) damping with obliquity scaling */
+            const double tau=900.0;
+            double phi=exp(-fabs(tt)/tau);
+            double fact_el=1.0+0.4*(1.0-sin(el));
+            double var_stat=SQR(MAX(rtk->opt.std[1],0.03)*(MAX(bl,1e3)/1E4)*fact_el);
+            double q_ou;
+            int k;
+            var_stat=MIN(MAX(var_stat,SQR(0.03)),SQR(2.5));
+            q_ou=(1.0-phi*phi)*var_stat+
+                 SQR(rtk->opt.prn[1]*(MAX(bl,1e3)/1E4)*fact_el)*fabs(tt);
+            rtk->x[j]*=phi;
+            for (k=0;k<rtk->nx;k++) {
+                if (k==j) continue;
+                rtk->P[j+k*rtk->nx]*=phi;
+                rtk->P[k+j*rtk->nx]*=phi;
+            }
+            rtk->P[j+j*rtk->nx]=MIN(phi*phi*rtk->P[j+j*rtk->nx]+q_ou,var_stat*1.5);
         }
         else {
             /* elevation dependent factor of process noise */
-            el=rtk->ssat[sat[i]-1].azel[1];
             fact=cos(el);
             rtk->P[j+j*rtk->nx]+=SQR(rtk->opt.prn[1]*bl/1E4*fact)*fabs(tt);
         }
@@ -1394,7 +1418,7 @@ static int ddres(rtk_t *rtk, const obsd_t *obs, double dt, const double *x,
     /* translate ecef pos to geodetic pos */
     ecef2pos(x,posu); ecef2pos(rtk->rb,posr);
 
-    Ri=mat(ns*nf*2+2,1); Rj=mat(ns*nf*2+2,1); im=mat(ns,1);
+    Ri=mat(ns*nf*2+4,1); Rj=mat(ns*nf*2+4,1); im=mat(ns,1);
     tropu=mat(ns,1); tropr=mat(ns,1); dtdxu=mat(ns,3); dtdxr=mat(ns,3);
 
     /* zero out residual phase and code biases for all satellites */
@@ -1753,6 +1777,34 @@ static int ddres(rtk_t *rtk, const obsd_t *obs, double dt, const double *x,
     if (rtk->opt.baseline[0]>0.0&&constbl(rtk,x,P,v,H,Ri,Rj,nv)) {
         vflg[nv++]=3<<4;
         nb[b++]++;
+    }
+    /* Phase 6C: baseline-correlated soft relative ZWD prior for long baselines */
+    if (opt->longbase_ar&&opt->tropopt>=TROPOPT_EST&&opt->mode>PMODE_DGPS&&
+        bl>=1000.0&&H) {
+        int i0=IT(0,opt),i1=IT(1,opt);
+        double pvar_pos=P[0]+P[1+rtk->nx]+P[2+2*rtk->nx];
+        /* only once the float position has converged: a tight tropo tie
+           during convergence leaks into height via ZWD/height correlation */
+        if (x[i0]!=0.0&&x[i1]!=0.0&&pvar_pos<ZWD_PRIOR_PVAR_GATE) {
+            /* wet delay decays ~exponentially with height (scale height
+               ~2 km): constrain ZWD_rover ~ k*ZWD_base instead of equality,
+               and widen the prior with the height difference to absorb
+               scale-height/model error between stations at different
+               altitudes (e.g. valley rover vs. mountain-top CORS) */
+            const double H_WET=2000.0;
+            double dh=posu[2]-posr[2];
+            double kz=exp(-MAX(MIN(dh,3000.0),-3000.0)/H_WET);
+            double sig_dzwd=MAX(0.015,0.035*sqrt(bl/1E5))+0.015*fabs(dh)/1000.0;
+            Hi=H+nv*rtk->nx;
+            for (k=0;k<rtk->nx;k++) Hi[k]=0.0;
+            v[nv]=-(x[i0]-kz*x[i1]);
+            Hi[i0]= 1.0;
+            Hi[i1]=-kz;
+            Ri[nv]=SQR(sig_dzwd);
+            Rj[nv]=0.0;
+            vflg[nv++]=(3<<4)|1;
+            nb[b++]++;
+        }
     }
     if (H) {trace(5,"H=\n"); tracemat(5,H,rtk->nx,nv,7,4);}
 
@@ -2379,11 +2431,125 @@ static int subset_sep_check(rtk_t *rtk, const int *ix, int nb,
     }
     return 1;
 }
+/* Phase 6C: Cascaded EWL/WL -> NL LAMBDA resolution for long baselines -----*/
+static int cascade_ewl_wl_ar(rtk_t *rtk, const int *ix, int nb,
+                             const double *y, const double *Qb, double *b_out,
+                             double *s_out, double *bsr_out, int *nb_nl_out)
+{
+    const prcopt_t *opt=&rtk->opt;
+    int nf=NF(opt),na=rtk->na,i,j,k,f,nw=0,nb_nl=0;
+    int pair_hi[MAXOBS*NFREQ],pair_lo[MAXOBS*NFREQ],elim[MAXOBS*NFREQ]={0};
+    int keep_idx[MAXOBS*NFREQ];
+    double *W,*y_wl,*Qb_wl,*Qb_wl_inv,*b_wl,s_wl[2]={0},bsr_wl=0.0;
+    double *PW,*tmp,*Qb_cond,*y_cond,*rw,*y_nl,*Qb_nl,*b_nl,s_nl[2]={0},bsr_nl=0.0;
+    int ok=0;
+
+    if (nf<2||nb<=3||nb>MAXOBS*NFREQ) return 0;
+
+    /* collect consecutive-band WL/EWL difference pairs for each (ref, sat) */
+    for (i=0;i<nb;i++) {
+        int sat_i=(ix[i*2]-na)%MAXSAT+1;
+        int sat_j=(ix[i*2+1]-na)%MAXSAT+1;
+        int f_i=(ix[i*2]-na)/MAXSAT;
+        int prev_idx=i;
+        if (f_i!=0) {
+            /* skip if earlier band exists; handle once at lowest band */
+            int has_lower=0;
+            for (j=0;j<nb;j++) {
+                int sj_r=(ix[j*2]-na)%MAXSAT+1;
+                int sj_s=(ix[j*2+1]-na)%MAXSAT+1;
+                int fj=(ix[j*2]-na)/MAXSAT;
+                if (sj_r==sat_i&&sj_s==sat_j&&fj<f_i) { has_lower=1; break; }
+            }
+            if (has_lower) continue;
+        }
+        for (f=f_i+1;f<nf;f++) {
+            for (j=0;j<nb;j++) {
+                int sj_r=(ix[j*2]-na)%MAXSAT+1;
+                int sj_s=(ix[j*2+1]-na)%MAXSAT+1;
+                int fj=(ix[j*2]-na)/MAXSAT;
+                if (sj_r==sat_i&&sj_s==sat_j&&fj==f) {
+                    pair_hi[nw]=prev_idx;
+                    pair_lo[nw]=j;
+                    elim[j]=1;
+                    nw++;
+                    prev_idx=j;
+                    break;
+                }
+            }
+        }
+    }
+    if (nw<3) return 0;
+    for (i=0;i<nb;i++) if (!elim[i]) keep_idx[nb_nl++]=i;
+    if (nb_nl<3) return 0;
+
+    W=zeros(nw,nb); y_wl=mat(nw,1); Qb_wl=mat(nw,nw); Qb_wl_inv=mat(nw,nw);
+    b_wl=mat(nw,2);
+    for (k=0;k<nw;k++) {
+        W[k+pair_hi[k]*nw]= 1.0;
+        W[k+pair_lo[k]*nw]=-1.0;
+    }
+    /* y_wl = W*y, Qb_wl = W*Qb*W' */
+    matmul("NN",nw,1,nb,W,y,y_wl);
+    tmp=mat(nw,nb);
+    matmul("NN",nw,nb,nb,W,Qb,tmp);
+    matmul("NT",nw,nw,nb,tmp,W,Qb_wl);
+    free(tmp);
+
+    if (!lambda_ex(nw,2,y_wl,Qb_wl,b_wl,s_wl,&bsr_wl)&&
+        (s_wl[0]<=0.0||s_wl[1]/s_wl[0]>=2.5)&&bsr_wl>=0.99) {
+        matcpy(Qb_wl_inv,Qb_wl,nw,nw);
+        if (!matinv(Qb_wl_inv,nw)) {
+            PW=mat(nb,nw); tmp=mat(nb,nw);
+            y_cond=mat(nb,1); Qb_cond=mat(nb,nb); rw=mat(nw,1);
+            matmul("NT",nb,nw,nb,Qb,W,PW); /* PW = Qb*W' */
+            for (k=0;k<nw;k++) rw[k]=b_wl[k]-y_wl[k];
+            matmul("NN",nb,nw,nw,PW,Qb_wl_inv,tmp); /* tmp = PW * Qb_wl^-1 */
+            /* Compute exact y_cond = y + tmp*rw */
+            matcpy(y_cond,y,nb,1);
+            for (i=0;i<nb;i++) for (k=0;k<nw;k++) y_cond[i]+=tmp[i+k*nb]*rw[k];
+            matcpy(Qb_cond,Qb,nb,nb);
+            matmulm("NT",nb,nb,nw,tmp,PW,Qb_cond); /* Qb_cond = Qb - tmp*PW' */
+
+            y_nl=mat(nb_nl,1); Qb_nl=mat(nb_nl,nb_nl); b_nl=mat(nb_nl,2);
+            for (i=0;i<nb_nl;i++) {
+                y_nl[i]=y_cond[keep_idx[i]];
+                for (j=0;j<nb_nl;j++) Qb_nl[i+j*nb_nl]=Qb_cond[keep_idx[i]+keep_idx[j]*nb];
+            }
+            if (!lambda_ex(nb_nl,2,y_nl,Qb_nl,b_nl,s_nl,&bsr_nl)&&
+                (s_nl[0]<=0.0||s_nl[1]/s_nl[0]>=opt->thresar[0])&&
+                bsr_nl>=0.985) {
+                int m_nl=0;
+                for (i=0;i<nb;i++) b_out[i]=b_out[i+nb]=0.0;
+                for (i=0;i<nb_nl;i++) {
+                    b_out[keep_idx[i]]=b_nl[m_nl];
+                    b_out[keep_idx[i]+nb]=b_nl[m_nl+nb_nl];
+                    m_nl++;
+                }
+                /* Reconstruct eliminated bands in frequency order using fixed WL/EWL */
+                for (k=0;k<nw;k++) {
+                    b_out[pair_lo[k]]=b_out[pair_hi[k]]-b_wl[k];
+                    b_out[pair_lo[k]+nb]=b_out[pair_hi[k]+nb]-b_wl[k];
+                }
+                s_out[0]=s_nl[0]; s_out[1]=s_nl[1];
+                *bsr_out=bsr_nl;
+                *nb_nl_out=nb_nl;
+                ok=1;
+                trace(2,"cascade_wl_ar: nw=%d bsr_wl=%.4f -> nb_nl=%d ratio=%.2f bsr_nl=%.4f\n",
+                      nw,bsr_wl,nb_nl,s_nl[0]>0?s_nl[1]/s_nl[0]:999.9,bsr_nl);
+            }
+            free(y_nl); free(Qb_nl); free(b_nl);
+            free(PW); free(tmp); free(y_cond); free(Qb_cond); free(rw);
+        }
+    }
+    free(W); free(y_wl); free(Qb_wl); free(Qb_wl_inv); free(b_wl);
+    return ok;
+}
 /* resolve integer ambiguity by LAMBDA ---------------------------------------*/
 static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,int sbs)
 {
     prcopt_t *opt=&rtk->opt;
-    int i,j,nb,nb1,info,nx=rtk->nx,na=rtk->na;
+    int i,j,nb,nb1,nb_eff,info,nx=rtk->nx,na=rtk->na;
     double *DP,*y,*b,*db,*Qb,*Qb_inv,*Qab,*QQ,s[2],bsr=0.0;
     int *ix;
     double coeff[3];
@@ -2447,8 +2613,23 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
     trace(3,"Qb*1000=  "); tracemat(3,QQb,1,nb,7,4);
 #endif
 
-    /* lambda/mlambda integer least-square estimation with BSR */
-    if (!(info=lambda_ex(nb,2,y,Qb,b,s,&bsr))) {
+    /* lambda/mlambda integer least-square estimation with BSR (Phase 6C cascade if long baseline) */
+    nb_eff=nb;
+    info=1;
+    if (opt->longbase_ar&&opt->nf>=2&&opt->ionoopt!=IONOOPT_IFLC&&
+        norm(rtk->rb,3)>1e5) {
+        double dr_b[3];
+        if (baseline(rtk->x,rtk->rb,dr_b)>=10000.0) {
+            if (cascade_ewl_wl_ar(rtk,ix,nb,y,Qb,b,s,&bsr,&nb_eff)) {
+                info=0;
+            }
+        }
+    }
+    if (info) {
+        nb_eff=nb;
+        info=lambda_ex(nb,2,y,Qb,b,s,&bsr);
+    }
+    if (!info) {
         trace(3,"N(1)=     "); tracemat(3,b   ,1,nb,7,2);
         trace(3,"N(2)=     "); tracemat(3,b+nb,1,nb,7,2);
 
@@ -2496,7 +2677,7 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
                 nb=0;
             }
             /* Integer ambiguity chi-square gate (rejects float/integer mismatch despite high BSR) */
-            else if (nb>=3&&s[0]>0.0&&((s[0]/nb)>25.0||((s[0]/nb)>12.0&&(s[1]/s[0])<10.0))) {
+            else if (nb_eff>=3&&s[0]>0.0&&((s[0]/nb_eff)>25.0||((s[0]/nb_eff)>12.0&&(s[1]/s[0])<10.0))) {
                 errmsg(rtk,"ambiguity chi2 gate failed (nb=%d s0=%.2f ratio=%.2f)\n",
                        nb,s[0],s[1]/s[0]);
                 rtk->sol.ratio=0.0f;
@@ -2626,6 +2807,10 @@ static int manage_amb_LAMBDA(rtk_t *rtk, double *bias, double *xa, const int *sa
         if (!elig) continue;
         bad=max_p+max_res*50.0+(min_snr<35.0?(35.0-min_snr)*0.15:0.0)+
             (rejc_sum>0?1.5:0.0);
+        if (rtk->opt.longbase_ar&&rtk->opt.ionoopt==IONOOPT_EST) {
+            int ii_idx=II(s,&rtk->opt);
+            bad+=sqrt(MAX(rtk->P[ii_idx+ii_idx*rtk->nx],0.0))*2.0;
+        }
         if (s==rtk->excsat) bad*=0.5;
         if (bad>max_bad) {
           max_bad=bad;
@@ -2979,7 +3164,7 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
     gtime_t time=obs[0].time;
     double *rs,*dts,*var,*y,*e,*azel,*freq,*v,*H,*R,*xp,*Pp,*xa,*bias,dt;
     int i,j,f,n=nu+nr,ns,ny,nv,sat[MAXSAT],iu[MAXSAT],ir[MAXSAT];
-    int info,vflg[MAXOBS*NFREQ*2+1],svh[MAXOBS*2];
+    int info,vflg[MAXOBS*NFREQ*2+4],svh[MAXOBS*2];
     int stat=rtk->opt.mode<=PMODE_DGPS?SOLQ_DGPS:SOLQ_FLOAT;
     int nf=opt->ionoopt==IONOOPT_IFLC?1:opt->nf;
 
@@ -3004,7 +3189,26 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
         }
     }
     /* compute satellite positions, velocities and clocks for base and rover */
+    if (opt->sateph==EPHOPT_SSRAPC||opt->sateph==EPHOPT_SSRCOM) {
+        satpos_ssr_set_coast(opt->ssr_coast,opt->ssr_coast_max);
+    }
     satposs(time,obs,n,nav,opt->sateph,rs,dts,var,svh);
+    if ((opt->sateph==EPHOPT_SSRAPC||opt->sateph==EPHOPT_SSRCOM)&&opt->longbase_ar) {
+        int ssr_fail[MAXSAT]={0};
+        for (i=0;i<n;i++) {
+            int s=obs[i].sat;
+            if ((svh[i]<0||norm(rs+i*6,3)<RE_WGS84/2.0)&&s>0&&s<=MAXSAT) {
+                ssr_fail[s-1]=1;
+            }
+        }
+        for (i=0;i<n;i++) {
+            int s=obs[i].sat;
+            if (s>0&&s<=MAXSAT&&ssr_fail[s-1]) {
+                satposs(time,obs+i,1,nav,EPHOPT_BRDC,
+                        rs+i*6,dts+i*2,var+i,svh+i);
+            }
+        }
+    }
     for (i=0;i<nu&&i<MAXOBS;i++) {
         sat_qual_info_t sq;
         int s=obs[i].sat;
@@ -3084,7 +3288,7 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
     matcpy(xp,rtk->x,rtk->nx,1);
     matcpy(Pp,rtk->P,rtk->nx,rtk->nx);
 
-    ny=ns*nf*2+2;
+    ny=ns*nf*2+4;
     v=mat(ny,1); H=zeros(rtk->nx,ny); R=mat(ny,ny); bias=mat(rtk->nx,1);
 
     trace(3,"rover:  dt=%.3f\n",dt);
@@ -3376,6 +3580,19 @@ extern void rtkinit(rtk_t *rtk, const prcopt_t *opt)
     memset(&rtk->ar_diag,0,sizeof(rtk->ar_diag));
     rtk->ar_diag.sep_pass=-1;
     rtk->zbase_ctx=NULL;
+    memset(&rtk->env,0,sizeof(rtk->env));
+    memset(&rtk->tdcp_hist,0,sizeof(rtk->tdcp_hist));
+    memset(&rtk->tdcp_sol,0,sizeof(rtk->tdcp_sol));
+    rtk->sep_suspect_sat=0;
+    rtk->hold_val_flags=0;
+    for (i=0;i<3;i++) { rtk->datum_dr[i]=0.0; rtk->datum_slew[i]=0.0; }
+    rtk->datum_valid=0;
+    rtk->last_fb_active=0;
+    for (i=0;i<MAXSAT;i++) {
+        rtk->ppp_iode_prev[i]=-1;
+        rtk->ppp_eph_dts_prev[i]=0.0;
+        rtk->ppp_eph_rs_prev[i][0]=rtk->ppp_eph_rs_prev[i][1]=rtk->ppp_eph_rs_prev[i][2]=0.0;
+    }
 }
 /* zero-baseline calibration accumulator & diagnostic solver -----------------*/
 #define MAX_ZB_BINS 64
@@ -3626,80 +3843,200 @@ extern void rtkfree(rtk_t *rtk)
     }
 }
 /* check if valid SSR orbit+clock exists for >= 4 rover satellites ----------*/
-static int has_valid_ssr(const obsd_t *obs, int nu, const nav_t *nav)
+static int has_valid_ssr(const obsd_t *obs, int nu, const nav_t *nav,
+                         const prcopt_t *opt)
 {
     int i,n_ssr=0;
+    double max_age=(opt&&opt->ssr_coast)?MAX(opt->ssr_coast_max,300.0):300.0;
 
     for (i=0;i<nu&&i<MAXOBS;i++) {
         int sat=obs[i].sat;
         if (sat<=0||sat>MAXSAT) continue;
         if (nav->ssr[sat-1].t0[0].time==0||nav->ssr[sat-1].t0[1].time==0) continue;
-        if (fabs(timediff(obs[i].time,nav->ssr[sat-1].t0[0]))>300.0||
-            fabs(timediff(obs[i].time,nav->ssr[sat-1].t0[1]))>300.0) continue;
+        if (fabs(timediff(obs[i].time,nav->ssr[sat-1].t0[0]))>max_age||
+            fabs(timediff(obs[i].time,nav->ssr[sat-1].t0[1]))>max_age) continue;
         n_ssr++;
     }
     return n_ssr>=4;
 }
-/* automatic RTK-to-HAS-PPP fallback on base station outage ------------------*/
-static int rtk_ppp_fallback(rtk_t *rtk, const obsd_t *obs, int nu,
-                            const nav_t *nav)
+/* lazily initialize shadow/fallback HAS-PPP controller ----------------------*/
+static rtk_t *ensure_ppp_fb(rtk_t *rtk)
 {
-    rtk_t *fb;
     prcopt_t popt;
-    int i,j,fresh;
-
-    if (!has_valid_ssr(obs,nu,nav)) return 0;
-
-    if (!rtk->ppp_fb) {
-        if (!(rtk->ppp_fb=calloc(1,sizeof(rtk_t)))) return 0;
-        popt=rtk->opt;
-        popt.mode=(rtk->opt.mode==PMODE_STATIC||
-                   rtk->opt.mode==PMODE_STATIC_START||
-                   rtk->opt.mode==PMODE_FIXED)?PMODE_PPP_STATIC:PMODE_PPP_KINEMA;
-        if (popt.sateph!=EPHOPT_SSRAPC&&popt.sateph!=EPHOPT_SSRCOM) {
-            popt.sateph=EPHOPT_SSRAPC;
-        }
-        if (popt.ionoopt!=IONOOPT_IFLC&&popt.ionoopt!=IONOOPT_EST) {
-            popt.ionoopt=IONOOPT_EST;
-        }
-        if (popt.tropopt<TROPOPT_EST) {
-            popt.tropopt=TROPOPT_EST;
-        }
-        popt.modear=ARMODE_OFF;
-        rtkinit((rtk_t *)rtk->ppp_fb,&popt);
+    if (rtk->ppp_fb) return (rtk_t *)rtk->ppp_fb;
+    if (!(rtk->ppp_fb=calloc(1,sizeof(rtk_t)))) return NULL;
+    popt=rtk->opt;
+    popt.mode=(rtk->opt.mode==PMODE_STATIC||
+               rtk->opt.mode==PMODE_STATIC_START||
+               rtk->opt.mode==PMODE_FIXED)?PMODE_PPP_STATIC:PMODE_PPP_KINEMA;
+    if (popt.sateph!=EPHOPT_SSRAPC&&popt.sateph!=EPHOPT_SSRCOM) {
+        popt.sateph=EPHOPT_SSRAPC;
     }
-    fb=(rtk_t *)rtk->ppp_fb;
-    fresh=(fb->sol.time.time==0||fabs(timediff(obs[0].time,fb->sol.time))>30.0);
-    if (fresh) {
-        double var_seed=(rtk->sol.stat==SOLQ_FIX||rtk->sol.stat==SOLQ_FLOAT)?
-                        SQR(0.5):VAR_POS;
-        fb->sol=rtk->sol;
-        fb->sol.time=obs[0].time;
-        fb->tt=rtk->tt;
-        if (norm(rtk->sol.rr,3)>0.0) {
-            for (i=0;i<3;i++) initx(fb,rtk->sol.rr[i],var_seed,i);
-        }
-        for (i=0;i<MAXSAT;i++) {
-            for (j=0;j<2;j++) fb->ssat[i].azel[j]=rtk->ssat[i].azel[j];
+    if (popt.ionoopt!=IONOOPT_IFLC&&popt.ionoopt!=IONOOPT_EST) {
+        popt.ionoopt=(popt.nf>=2)?IONOOPT_IFLC:IONOOPT_EST;
+    }
+    if (popt.tropopt<TROPOPT_EST) {
+        popt.tropopt=TROPOPT_EST;
+    }
+    popt.modear=ARMODE_OFF;
+    rtkinit((rtk_t *)rtk->ppp_fb,&popt);
+    return (rtk_t *)rtk->ppp_fb;
+}
+/* rate-limit active datum slew vector toward zero ---------------------------*/
+static void taper_datum_slew(double *slew, double max_step)
+{
+    double n=norm(slew,3);
+    int i;
+    if (n<=1e-6) {
+        slew[0]=slew[1]=slew[2]=0.0;
+        return;
+    }
+    if (n<=max_step) {
+        slew[0]=slew[1]=slew[2]=0.0;
+    }
+    else {
+        double f=(n-max_step)/n;
+        for (i=0;i<3;i++) slew[i]*=f;
+    }
+}
+/* update fallback/shadow PPP clock, ssat visibility & divergence recovery ----*/
+static void fb_prepare_epoch(rtk_t *fb, const obsd_t *obs, int nu,
+                             const nav_t *nav, const double *rr_ref,
+                             const double *datum_dr, int datum_valid,
+                             int force_seed)
+{
+    sol_t sol_spp={{0}};
+    char msg_spp[128]="";
+    double dt=(fb->sol.time.time!=0)?timediff(obs[0].time,fb->sol.time):0.0;
+    double r_target[3]={0},diff[3]={0};
+    int i,spp_ok,diverged=0,has_ref=(rr_ref&&norm(rr_ref,3)>RE_WGS84/2.0);
+
+    spp_ok=pntpos(obs,nu,nav,&fb->opt,&sol_spp,NULL,fb->ssat,msg_spp);
+    if (!spp_ok) {
+        for (i=0;i<MAXSAT;i++) fb->ssat[i].vs=0;
+        for (i=0;i<nu&&i<MAXOBS;i++) {
+            int sat=obs[i].sat;
+            if (sat>0&&sat<=MAXSAT) fb->ssat[sat-1].vs=1;
         }
     }
     else {
-        fb->tt=timediff(obs[0].time,fb->sol.time);
-        fb->sol.time=obs[0].time;
-        for (i=0;i<MAXSAT;i++) {
-            if (fb->ssat[i].azel[1]<=0.0&&rtk->ssat[i].azel[1]>0.0) {
-                fb->ssat[i].azel[0]=rtk->ssat[i].azel[0];
-                fb->ssat[i].azel[1]=rtk->ssat[i].azel[1];
+        for (i=0;i<6;i++) fb->sol.dtr[i]=sol_spp.dtr[i];
+    }
+    if (has_ref) {
+        for (i=0;i<3;i++) r_target[i]=rr_ref[i]-(datum_valid?datum_dr[i]:0.0);
+        if (norm(fb->x,3)>RE_WGS84/2.0) {
+            for (i=0;i<3;i++) diff[i]=fb->x[i]-r_target[i];
+            if (norm(diff,3)>20.0) diverged=1;
+        }
+    }
+    if (fb->opt.dynamics&&norm(fb->x+3,3)>50.0) diverged=1;
+    if (fb->sol.time.time==0||fabs(dt)>30.0||norm(fb->x,3)<=RE_WGS84/2.0||
+        force_seed||diverged) {
+        double v_seed=has_ref?SQR(1.5):VAR_POS;
+        if (has_ref) {
+            for (i=0;i<3;i++) {
+                initx(fb,r_target[i],v_seed,i);
+                fb->sol.rr[i]=r_target[i];
+            }
+        }
+        else if (spp_ok&&norm(sol_spp.rr,3)>RE_WGS84/2.0) {
+            for (i=0;i<3;i++) {
+                initx(fb,sol_spp.rr[i],VAR_POS,i);
+                fb->sol.rr[i]=sol_spp.rr[i];
+            }
+        }
+        if (fb->opt.dynamics) {
+            for (i=0;i<3;i++) {
+                double vel=spp_ok?sol_spp.rr[3+i]:1E-6;
+                initx(fb,vel,SQR(2.0),3+i);
+                initx(fb,1E-6,SQR(0.5),6+i);
+                fb->sol.rr[3+i]=vel;
             }
         }
     }
-    for (i=0;i<MAXSAT;i++) fb->ssat[i].vs=0;
-    for (i=0;i<nu&&i<MAXOBS;i++) {
-        int sat=obs[i].sat;
-        if (sat>0&&sat<=MAXSAT) fb->ssat[sat-1].vs=1;
-    }
+    fb->tt=dt;
+    fb->sol.time=obs[0].time;
+}
+/* maintain warm shadow HAS-PPP and calibrate r_RTK - r_SSR datum offset -----*/
+static void rtk_ppp_shadow_update(rtk_t *rtk, const obsd_t *obs, int nu,
+                                  const nav_t *nav)
+{
+    rtk_t *fb;
+    double pvar;
+    int i;
+
+    if (!rtk->opt.datum_bridge||!has_valid_ssr(obs,nu,nav,&rtk->opt)) return;
+    if (!(fb=ensure_ppp_fb(rtk))) return;
+
+    if (fb->sol.time.time!=0&&fabs(timediff(obs[0].time,fb->sol.time))<0.9) return;
+    fb_prepare_epoch(fb,obs,nu,nav,rtk->sol.rr,rtk->datum_dr,rtk->datum_valid,0);
     pppos(fb,obs,nu,nav);
+    fb->epoch++;
+
+    pvar=fb->P[0]+fb->P[1+fb->nx]+fb->P[2+2*fb->nx];
+    if ((fb->sol.stat==SOLQ_PPP||fb->sol.stat==SOLQ_FIX)&&pvar>0.0&&
+        (pvar<2.5||(fb->epoch>=10&&pvar<12.0))&&
+        (rtk->sol.stat==SOLQ_FIX||(rtk->sol.stat==SOLQ_FLOAT&&rtk->P[0]<0.5))&&
+        norm(rtk->sol.rr,3)>RE_WGS84/2.0&&norm(fb->sol.rr,3)>RE_WGS84/2.0) {
+        double d[3];
+        for (i=0;i<3;i++) d[i]=rtk->sol.rr[i]-fb->sol.rr[i];
+        if (norm(d,3)<5.0) {
+            if (!rtk->datum_valid) {
+                for (i=0;i<3;i++) rtk->datum_dr[i]=d[i];
+                rtk->datum_valid=1;
+            }
+            else {
+                double alpha=MIN(0.10,0.08/MAX(pvar,0.8));
+                for (i=0;i<3;i++) rtk->datum_dr[i]=(1.0-alpha)*rtk->datum_dr[i]+alpha*d[i];
+            }
+        }
+    }
+}
+/* automatic RTK-to-HAS-PPP fallback on base station outage ------------------*/
+static int rtk_ppp_fallback(rtk_t *rtk, const obsd_t *obs, int nu,
+                            const nav_t *nav, const double *prev_out_rr)
+{
+    rtk_t *fb;
+    double prev_rr[3]={0};
+    int i,j,has_prev=0,force_seed=0;
+
+    if (!has_valid_ssr(obs,nu,nav,&rtk->opt)) return 0;
+    /* use last *output* position (RTK/fallback incl. slew), not the SPP
+       solution that rtkpos() has already written into rtk->sol this epoch */
+    if (prev_out_rr&&norm(prev_out_rr,3)>RE_WGS84/2.0) {
+        for (i=0;i<3;i++) prev_rr[i]=prev_out_rr[i];
+        has_prev=1;
+    }
+    if (!(fb=ensure_ppp_fb(rtk))) return 0;
+
+    if (!rtk->last_fb_active&&has_prev) {
+        double r_chk[3],diff[3];
+        for (i=0;i<3;i++) r_chk[i]=prev_rr[i]-(rtk->datum_valid?rtk->datum_dr[i]:0.0);
+        for (i=0;i<3;i++) diff[i]=fb->sol.rr[i]-r_chk[i];
+        if (fb->sol.stat==SOLQ_NONE||norm(fb->sol.rr,3)<=RE_WGS84/2.0||norm(diff,3)>15.0) {
+            force_seed=1;
+        }
+    }
+    fb_prepare_epoch(fb,obs,nu,nav,has_prev?prev_rr:NULL,
+                     rtk->datum_dr,rtk->datum_valid,force_seed);
+    pppos(fb,obs,nu,nav);
+    fb->epoch++;
     rtk->sol=fb->sol;
+    if (rtk->opt.datum_bridge&&rtk->sol.stat!=SOLQ_NONE) {
+        if (rtk->datum_valid) {
+            for (i=0;i<3;i++) rtk->sol.rr[i]+=rtk->datum_dr[i];
+        }
+        if (!rtk->last_fb_active&&has_prev) {
+            double jump[3];
+            for (i=0;i<3;i++) jump[i]=prev_rr[i]-rtk->sol.rr[i];
+            if (norm(jump,3)<5.0) {
+                for (i=0;i<3;i++) rtk->datum_slew[i]=jump[i];
+            }
+        }
+        taper_datum_slew(rtk->datum_slew,0.06*MAX(fabs(fb->tt),0.1));
+        for (i=0;i<3;i++) rtk->sol.rr[i]+=rtk->datum_slew[i];
+        rtk->last_fb_active=1;
+    }
     for (i=0;i<MAXSAT;i++) {
         rtk->ssat[i].vs=fb->ssat[i].vs;
         for (j=0;j<2;j++) rtk->ssat[i].azel[j]=fb->ssat[i].azel[j];
@@ -3775,7 +4112,8 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     prcopt_t *opt=&rtk->opt;
     sol_t solb={{0}};
     gtime_t time;
-    int i,nu,nr;
+    int i,nu,nr,has_prev_out=0;
+    double prev_out_rr[3]={0};
     char msg[128]="";
 
     char tstr[40];
@@ -3817,6 +4155,15 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 
     time=rtk->sol.time; /* previous epoch */
 
+    /* Phase 6A: remember last output position before SPP overwrites rtk->sol */
+    if ((rtk->sol.stat==SOLQ_FIX||rtk->sol.stat==SOLQ_FLOAT||
+         rtk->sol.stat==SOLQ_PPP||rtk->sol.stat==SOLQ_DGPS)&&
+        time.time!=0&&fabs(timediff(obs[0].time,time))<=30.0&&
+        norm(rtk->sol.rr,3)>RE_WGS84/2.0) {
+        for (i=0;i<3;i++) prev_out_rr[i]=rtk->sol.rr[i];
+        has_prev_out=1;
+    }
+
     /* rover position and time by single point positioning, skip if
      position variance smaller than threshold */
     if (rtk->P[0]==0||rtk->P[0]>STD_PREC_VAR_THRESH) {
@@ -3841,6 +4188,9 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         }
         trace(3,"No data for > 5 min: switch back to static mode:\n");
     }
+
+    /* apply Phase 6A SSR coasting setting */
+    satpos_ssr_set_coast(opt->ssr_coast,opt->ssr_coast_max);
 
     /* single point positioning */
     if (opt->mode==PMODE_SINGLE) {
@@ -3869,7 +4219,7 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         opt->mode!=PMODE_MOVEB&&opt->maxtdiff>0.0&&
         fabs(timediff(obs[0].time,obs[nu].time))>opt->maxtdiff)) {
         if (opt->mode>=PMODE_DGPS&&opt->mode<=PMODE_FIXED&&
-            rtk_ppp_fallback(rtk,obs,nu,nav)) {
+            rtk_ppp_fallback(rtk,obs,nu,nav,has_prev_out?prev_out_rr:NULL)) {
             trace(3,"rtkpos  : base outage, using HAS-PPP fallback (Q=%d)\n",
                   rtk->sol.stat);
             outsolstat(rtk,nav);
@@ -3916,7 +4266,39 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     }
 
     /* Relative positioning */
-    relpos(rtk,obs,nu,nr,nav);
+    {
+        double prev_fb_rr[3]={0};
+        int returning_from_fb=(opt->datum_bridge&&rtk->last_fb_active);
+        if (returning_from_fb&&rtk->ppp_fb) {
+            rtk_t *fb=(rtk_t *)rtk->ppp_fb;
+            if (norm(fb->sol.rr,3)>RE_WGS84/2.0) {
+                for (i=0;i<3;i++) {
+                    prev_fb_rr[i]=fb->sol.rr[i]+
+                                  (rtk->datum_valid?rtk->datum_dr[i]:0.0)+
+                                  rtk->datum_slew[i];
+                }
+            }
+            else returning_from_fb=0;
+        }
+        relpos(rtk,obs,nu,nr,nav);
+        if (opt->datum_bridge&&rtk->sol.stat!=SOLQ_NONE) {
+            if (returning_from_fb) {
+                double jump[3];
+                for (i=0;i<3;i++) jump[i]=prev_fb_rr[i]-rtk->sol.rr[i];
+                if (norm(jump,3)<3.0) {
+                    for (i=0;i<3;i++) rtk->datum_slew[i]=jump[i];
+                }
+                rtk->last_fb_active=0;
+            }
+            /* calibrate datum offset from the *unslewed* RTK solution so the
+               transient transition slew does not leak into datum_dr */
+            rtk_ppp_shadow_update(rtk,obs,nu,nav);
+            if (norm(rtk->datum_slew,3)>1e-6) {
+                taper_datum_slew(rtk->datum_slew,0.08*MAX(fabs(rtk->tt),0.1));
+                for (i=0;i<3;i++) rtk->sol.rr[i]+=rtk->datum_slew[i];
+            }
+        }
+    }
     rtk->epoch++;
     outsolstat(rtk,nav);
 

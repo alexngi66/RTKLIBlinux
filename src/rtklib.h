@@ -1119,6 +1119,12 @@ typedef struct {        /* processing options type */
     int  robust;        /* Phase 5 robust/TDCP/slip-repair/integrity mode (0:off,1:on) */
     int  env_adapt;     /* Phase 5B environment classifier & adaptive tuning (0:off,1:on) */
     int  isdd_mode;     /* Phase 5B common-freq inter-system DD in obstructed mode (0:off,1:on) */
+    int  datum_bridge;  /* Phase 6A seamless RTK<->SSR datum bridging (0:off,1:on) */
+    int  ssr_coast;     /* Phase 6A physics-based SSR outage coasting (0:off,1:on) */
+    double ssr_coast_max; /* Phase 6A max SSR coast horizon (s) */
+    int  hybrid_ppp;    /* Phase 6B 4-constellation hybrid HAS+TDCP PPP (0:off,1:on) */
+    int  glide_mode;    /* Phase 6B standalone GLIDE-style pass-to-pass mode (0:off,1:on) */
+    int  longbase_ar;   /* Phase 6C long-baseline atmo & cascaded EWL/WL/NL AR (0:off,1:on) */
 } prcopt_t;
 
 typedef struct {        /* solution options type */
@@ -1334,6 +1340,13 @@ typedef struct {        /* RTK control/result type */
     tdcp_sol_t tdcp_sol;   /* Phase 5A latest TDCP/Doppler delta-r */
     int sep_suspect_sat;   /* Phase 5C targeted FDE suspect satellite */
     int hold_val_flags;    /* Phase 5C stateless hold validator flags */
+    double datum_dr[3];    /* Phase 6A r_RTK - r_SSR local datum offset (ecef m) */
+    double datum_slew[3];  /* Phase 6A active transition slew offset (m) */
+    uint8_t datum_valid;   /* Phase 6A datum offset valid flag */
+    uint8_t last_fb_active; /* Phase 6A previous epoch used HAS fallback */
+    int ppp_iode_prev[MAXSAT]; /* Phase 6B previous BRDC iode for GLIDE step absorption */
+    double ppp_eph_rs_prev[MAXSAT][3]; /* Phase 6B previous sat ECEF pos for GLIDE step check */
+    double ppp_eph_dts_prev[MAXSAT];   /* Phase 6B previous sat clock for GLIDE step check */
 } rtk_t;
 
 typedef struct {        /* Galileo E6-B C/NAV HAS page */
@@ -1899,6 +1912,14 @@ EXPORT int    ewl_wl_oneshot_pos(const obsd_t *obs, int nu, int nr,
 EXPORT void   env_classify_epoch(env_state_t *env, ssat_t *ssat,
                                  const obsd_t *obs, int nu, const double *azel,
                                  const nav_t *nav, const prcopt_t *opt);
+
+/* Phase 6 SSR coasting, PPP slip repair & datum helpers --------------------*/
+EXPORT void   satpos_ssr_set_coast(int enable, double max_age);
+EXPORT void   satpos_ssr_get_coast(int *enable, double *max_age);
+EXPORT int    ewl_wl_repair_sat_m(rtk_t *rtk, int sat, const obsd_t *obs_cur,
+                                  const obsd_t *obs_prev, int rcv,
+                                  const nav_t *nav, const tdcp_sol_t *tdcp,
+                                  const double *rr_prev, int unit_meters);
 
 /* raw observable quality control functions ----------------------------------*/
 typedef struct obs_qc_tag obs_qc_t;

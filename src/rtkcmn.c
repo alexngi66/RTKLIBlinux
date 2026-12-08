@@ -233,7 +233,8 @@ const prcopt_t prcopt_default={ /* defaults processing options */
     1,1,                        /* maxaveep,initrst */
     0,{"",""},{0},0,{{{{0}}}},  /* outsingle,rnxopt,posopt,syncsol,odisp */
     0,"",                       /* freqopt,pppopt */
-    1,1,0                       /* robust,env_adapt,isdd_mode */
+    1,1,0,                      /* robust,env_adapt,isdd_mode */
+    1,1,600.0,1,0,1             /* datum_bridge,ssr_coast,ssr_coast_max,hybrid_ppp,glide_mode,longbase_ar */
 };
 const solopt_t solopt_default={ /* defaults solution output options */
     SOLF_LLH,TIMES_GPST,1,3,    /* posf,times,timef,timeu */

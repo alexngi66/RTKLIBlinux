@@ -130,6 +130,12 @@ EXPORT opt_t sysopts[]={
     {"pos2-robust",     3,  (void *)&prcopt_.robust,     SWTOPT },
     {"pos2-envadapt",   3,  (void *)&prcopt_.env_adapt,  SWTOPT },
     {"pos2-isdd",       3,  (void *)&prcopt_.isdd_mode,  SWTOPT },
+    {"pos2-datumbridge",3,  (void *)&prcopt_.datum_bridge,SWTOPT},
+    {"pos2-ssrcoast",   3,  (void *)&prcopt_.ssr_coast,  SWTOPT },
+    {"pos2-ssrcoastmax",1,  (void *)&prcopt_.ssr_coast_max,"s"  },
+    {"pos2-hybridppp",  3,  (void *)&prcopt_.hybrid_ppp, SWTOPT },
+    {"pos2-glide",      3,  (void *)&prcopt_.glide_mode, SWTOPT },
+    {"pos2-longbasear", 3,  (void *)&prcopt_.longbase_ar,SWTOPT },
     
     {"out-solformat",   3,  (void *)&solopt_.posf,       SOLOPT },
     {"out-outhead",     3,  (void *)&solopt_.outhead,    SWTOPT },

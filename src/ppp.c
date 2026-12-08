@@ -446,7 +446,12 @@ static void corr_meas(const obsd_t *obs, const nav_t *nav, const double *azel,
         L[i]=obs->L[i]*CLIGHT/freq[i]-dants[i]-dantr[i]-phw*CLIGHT/freq[i];
         P[i]=obs->P[i]               -dants[i]-dantr[i];
         double P_nobias = P[i];
-        if (opt->sateph==EPHOPT_SSRAPC||opt->sateph==EPHOPT_SSRCOM) {
+        int use_ssr=(opt->sateph==EPHOPT_SSRAPC||opt->sateph==EPHOPT_SSRCOM)&&
+                    nav->ssr[obs->sat-1].t0[0].time!=0&&
+                    nav->ssr[obs->sat-1].t0[1].time!=0&&
+                    (!opt->ssr_coast||
+                     fabs(timediff(obs->time,nav->ssr[obs->sat-1].t0[1]))<=opt->ssr_coast_max);
+        if (use_ssr) {
             /* apply SSR correction */
             P[i]-=nav->ssr[obs->sat-1].cbias[obs->code[i]-1];
         }
@@ -496,14 +501,13 @@ static void detslp_gf(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         if ((f1=sel_primary_freq(obs+i,nav,&rtk->opt))<0) continue;
         for (k=0;k<rtk->opt.nf;k++) {
             if (k==f1) continue;
-            /* skip check if slip already detected */
-            if (rtk->ssat[sat-1].slip[k]&LLI_SLIP) continue;
-            /* calc SD geomotry free LC of phase between f1 and freq k */
             if ((gf1=gfmeas(obs+i,nav,f1,k))==0.0) continue;
 
             idx_m=(k<f1)?k:(k-1);
             gf0=rtk->ssat[sat-1].gf[idx_m];    /* retrieve previous gf */
             rtk->ssat[sat-1].gf[idx_m]=gf1;    /* save current gf for next epoch */
+            /* skip check if slip already detected (still refresh baseline above!) */
+            if (rtk->ssat[sat-1].slip[k]&LLI_SLIP) continue;
 
             if (gf0!=0.0&&fabs(gf1-gf0)>rtk->opt.thresslip) {
                 rtk->ssat[sat-1].slip[f1]|=LLI_SLIP;
@@ -527,14 +531,13 @@ static void detslp_mw(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         if ((f1=sel_primary_freq(obs+i,nav,&rtk->opt))<0) continue;
         for (k=0;k<rtk->opt.nf;k++) {
             if (k==f1) continue;
-            /* skip check if slip already detected */
-            if (rtk->ssat[sat-1].slip[k]&LLI_SLIP) continue;
-            /* calc MW LC of phase between f1 and freq k */
             if ((mw1=mwmeas(obs+i,nav,f1,k))==0.0) continue;
 
             idx_m=(k<f1)?k:(k-1);
             mw0=rtk->ssat[sat-1].mw[idx_m];    /* retrieve previous mw */
             rtk->ssat[sat-1].mw[idx_m]=mw1;    /* save current mw for next epoch */
+            /* skip check if slip already detected (still refresh baseline above!) */
+            if (rtk->ssat[sat-1].slip[k]&LLI_SLIP) continue;
 
             if (mw0!=0.0&&fabs(mw1-mw0)>THRES_MW_JUMP) {
                 rtk->ssat[sat-1].slip[f1]|=LLI_SLIP;
@@ -545,8 +548,119 @@ static void detslp_mw(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         }
     }
 }
+/* find broadcast ephemeris for GLIDE IODE discontinuity check ----------------*/
+static const eph_t *glide_find_eph(gtime_t time, int sat, int iode,
+                                   const nav_t *nav)
+{
+    double t,tmin=14400.0;
+    const eph_t *best=NULL;
+    int i,sys=satsys(sat,NULL),gal_fnav=getseleph(SYS_GAL);
+    for (i=0;i<nav->n;i++) {
+        if (nav->eph[i].sat!=sat) continue;
+        if (iode>=0&&nav->eph[i].iode!=iode) continue;
+        if (iode<0&&sys==SYS_GAL) {
+            if (gal_fnav&&!(nav->eph[i].code&(1<<8))) continue;
+            if (!gal_fnav&&!(nav->eph[i].code&(1<<9))) continue;
+        }
+        t=fabs(timediff(nav->eph[i].toe,time));
+        if (t<=tmin) { tmin=t; best=nav->eph+i; }
+    }
+    return best;
+}
+static const geph_t *glide_find_geph(gtime_t time, int sat, int iode,
+                                     const nav_t *nav)
+{
+    double t,tmin=MAXDTOE_GLO+1.0;
+    const geph_t *best=NULL;
+    int i;
+    for (i=0;i<nav->ng;i++) {
+        if (nav->geph[i].sat!=sat) continue;
+        if (iode>=0&&nav->geph[i].iode!=iode) continue;
+        t=fabs(timediff(nav->geph[i].toe,time));
+        if (t<=tmin) { tmin=t; best=nav->geph+i; }
+    }
+    return best;
+}
+/* absorb broadcast ephemeris IODE orbit+clock steps into PPP phase biases ---*/
+static void glide_absorb_iode_jumps(rtk_t *rtk, const obsd_t *obs, int n,
+                                    const nav_t *nav)
+{
+    int i,f,sat,sys;
+    if (!rtk->opt.glide_mode&&
+        !(rtk->opt.hybrid_ppp&&rtk->opt.sateph!=EPHOPT_BRDC)) return;
+    if (norm(rtk->sol.rr,3)<1e5) return;
+
+    for (i=0;i<n&&i<MAXOBS;i++) {
+        int cur_id=0;
+        double d_model=0.0,tr_off=0.075;
+        gtime_t tr;
+
+        sat=obs[i].sat;
+        if (sat<=0||sat>MAXSAT) continue;
+        if (rtk->opt.sateph!=EPHOPT_BRDC&&nav->ssr[sat-1].t0[0].time!=0&&
+            (!rtk->opt.ssr_coast||
+             fabs(timediff(obs[i].time,nav->ssr[sat-1].t0[1]))<=rtk->opt.ssr_coast_max)) {
+            rtk->ppp_iode_prev[sat-1]=0;
+            continue;
+        }
+        sys=satsys(sat,NULL);
+        for (f=0;f<NFREQ;f++) {
+            if (obs[i].P[f]>0.0) { tr_off=obs[i].P[f]/CLIGHT; break; }
+        }
+        tr=timeadd(obs[i].time,-tr_off);
+
+        if (sys==SYS_GLO) {
+            const geph_t *cur=glide_find_geph(obs[i].time,sat,-1,nav);
+            if (!cur) continue;
+            cur_id=cur->iode+1;
+            if (rtk->opt.glide_mode&&rtk->ppp_iode_prev[sat-1]>0&&
+                rtk->ppp_iode_prev[sat-1]!=cur_id) {
+                const geph_t *old=glide_find_geph(obs[i].time,sat,
+                                                  rtk->ppp_iode_prev[sat-1]-1,nav);
+                if (old) {
+                    double rs_o[6]={0},rs_n[6]={0},dts_o=0,dts_n=0,vo=0,vn=0;
+                    double eo[3],en[3],ro,rn;
+                    geph2pos(tr,old,rs_o,&dts_o,&vo);
+                    geph2pos(tr,cur,rs_n,&dts_n,&vn);
+                    ro=geodist(rs_o,rtk->sol.rr,eo);
+                    rn=geodist(rs_n,rtk->sol.rr,en);
+                    if (ro>0.0&&rn>0.0) d_model=(rn-CLIGHT*dts_n)-(ro-CLIGHT*dts_o);
+                }
+            }
+        }
+        else if (sys==SYS_GPS||sys==SYS_GAL||sys==SYS_QZS||
+                 sys==SYS_CMP||sys==SYS_IRN) {
+            const eph_t *cur=glide_find_eph(obs[i].time,sat,-1,nav);
+            if (!cur) continue;
+            cur_id=cur->iode+1;
+            if (rtk->opt.glide_mode&&rtk->ppp_iode_prev[sat-1]>0&&
+                rtk->ppp_iode_prev[sat-1]!=cur_id) {
+                const eph_t *old=glide_find_eph(obs[i].time,sat,
+                                                rtk->ppp_iode_prev[sat-1]-1,nav);
+                if (old) {
+                    double rs_o[6]={0},rs_n[6]={0},dts_o=0,dts_n=0,vo=0,vn=0;
+                    double eo[3],en[3],ro,rn;
+                    eph2pos(tr,old,rs_o,&dts_o,&vo);
+                    eph2pos(tr,cur,rs_n,&dts_n,&vn);
+                    ro=geodist(rs_o,rtk->sol.rr,eo);
+                    rn=geodist(rs_n,rtk->sol.rr,en);
+                    if (ro>0.0&&rn>0.0) d_model=(rn-CLIGHT*dts_n)-(ro-CLIGHT*dts_o);
+                }
+            }
+        }
+        if (fabs(d_model)>1e-3&&fabs(d_model)<50.0) {
+            for (f=0;f<NF(&rtk->opt);f++) {
+                int ib=IB(sat,f,&rtk->opt);
+                if (rtk->x[ib]!=0.0) rtk->x[ib]-=d_model;
+            }
+            trace(2,"glide: sat=%3d iode %d->%d d_model=%.4fm absorbed\n",
+                  sat,rtk->ppp_iode_prev[sat-1]-1,cur_id-1,d_model);
+        }
+        if (cur_id>0) rtk->ppp_iode_prev[sat-1]=cur_id;
+    }
+}
 /* temporal update of position -----------------------------------------------*/
-static void udpos_ppp(rtk_t *rtk)
+static void udpos_ppp(rtk_t *rtk, const tdcp_sol_t *tdcp)
 {
     double *F,*P,*FP,*x,*xp,pos[3],Q[9]={0},Qv[9],var=0.0;
     int i,j,*ix,nx;
@@ -575,6 +689,18 @@ static void udpos_ppp(rtk_t *rtk)
     }
     /* kinematic mode without dynamics */
     if (!rtk->opt.dynamics) {
+        if ((rtk->opt.hybrid_ppp||rtk->opt.glide_mode)&&
+            tdcp&&tdcp->mode==1&&tdcp->n_used>=5&&tdcp->rms<0.08&&
+            norm(rtk->tdcp_hist.rr,3)>1e5&&norm(rtk->x,3)>1e5&&
+            rtk->P[0]<VAR_POS*0.5&&rtk->P[1+rtk->nx]<VAR_POS*0.5&&
+            rtk->P[2+2*rtk->nx]<VAR_POS*0.5) {
+            for (i=0;i<3;i++) {
+                double p_inc=MAX(tdcp->cov[i+i*3],SQR(0.05));
+                rtk->x[i]=rtk->tdcp_hist.rr[i]+tdcp->dr[i];
+                rtk->P[i+i*rtk->nx]=MIN(rtk->P[i+i*rtk->nx]+p_inc,VAR_POS);
+            }
+            return;
+        }
         for (i=0;i<3;i++) {
             initx(rtk,rtk->sol.rr[i],VAR_POS,i);
         }
@@ -726,6 +852,9 @@ static void udiono_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 
     trace(3,"udiono_ppp:\n");
 
+    if (rtk->opt.hybrid_ppp||rtk->opt.glide_mode) {
+        gap_resion=300;
+    }
     if ((p=strstr(rtk->opt.pppopt,"-GAP_RESION="))) {
         sscanf(p,"-GAP_RESION=%d",&gap_resion);
     }
@@ -807,7 +936,8 @@ static void uddcb_ppp(rtk_t *rtk)
     }
 }
 /* temporal update of phase biases -------------------------------------------*/
-static void udbias_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
+static void udbias_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav,
+                       const tdcp_sol_t *tdcp)
 {
     double L[NFREQ],P[NFREQ],Lc,Pc,bias[MAXOBS],offset=0.0;
     double freq1,freq2,ion,dantr[NFREQ]={0},dants[NFREQ]={0};
@@ -830,6 +960,27 @@ static void udbias_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 
     /* detect slip by Melbourne-Wubbena linear combination jump */
     detslp_mw(rtk,obs,n,nav);
+
+    /* Phase 6B: TDCP + 3-band EWL/WL integer cycle-slip repair before bias reset */
+    if ((rtk->opt.hybrid_ppp||rtk->opt.glide_mode)&&
+        tdcp&&tdcp->mode==1&&tdcp->n_used>=5&&
+        rtk->tdcp_hist.n>0&&!clk_jump&&norm(rtk->tdcp_hist.rr,3)>1e5) {
+        for (i=0;i<n&&i<MAXOBS;i++) {
+            int has_slip=0;
+            sat=obs[i].sat;
+            for (f=0;f<rtk->opt.nf;f++) {
+                if (rtk->ssat[sat-1].slip[f]&LLI_SLIP) { has_slip=1; break; }
+            }
+            if (!has_slip) continue;
+            for (k=0;k<rtk->tdcp_hist.n;k++) {
+                if (rtk->tdcp_hist.obs[k].sat==sat) {
+                    ewl_wl_repair_sat_m(rtk,sat,obs+i,rtk->tdcp_hist.obs+k,1,
+                                        nav,tdcp,rtk->tdcp_hist.rr,1);
+                    break;
+                }
+            }
+        }
+    }
 
     for (f=0;f<NF(&rtk->opt);f++) {
         offset=0;
@@ -901,12 +1052,13 @@ static void udbias_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     }
 }
 /* temporal update of states --------------------------------------------------*/
-static void udstate_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
+static void udstate_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav,
+                        const tdcp_sol_t *tdcp)
 {
     trace(3,"udstate_ppp: n=%d\n",n);
 
     /* temporal update of position */
-    udpos_ppp(rtk);
+    udpos_ppp(rtk,tdcp);
 
     /* temporal update of clock */
     udclk_ppp(rtk);
@@ -924,7 +1076,7 @@ static void udstate_ppp(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         uddcb_ppp(rtk);
     }
     /* temporal update of phase-bias */
-    udbias_ppp(rtk,obs,n,nav);
+    udbias_ppp(rtk,obs,n,nav,tdcp);
 }
 /* satellite antenna phase center variation ----------------------------------*/
 static void satantpcv(const double *rs, const double *rr, const pcv_t *pcv,
@@ -1035,12 +1187,13 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
 {
     prcopt_t *opt=&rtk->opt;
     double y,r,cdtr,bias,rr[3],pos[3],e[3],dtdx[3],L[NFREQ],P[NFREQ],Lc,Pc;
-    double var[MAXOBS*2*NFREQ],dtrp=0.0,dion=0.0,vart=0.0,vari=0.0,dcb,freq;
+    double var[MAXOBS*2*NFREQ+MAXSAT],dtrp=0.0,dion=0.0,vart=0.0,vari=0.0,dcb,freq;
     double dantr[NFREQ]={0},dants[NFREQ]={0};
     double ve[MAXOBS*2*NFREQ]={0},vmax=0;
     char str[40];
     int ne=0,obsi[MAXOBS*2*NFREQ]={0},frqi[MAXOBS*2*NFREQ],maxobs,maxfrq,rej;
     int i,j,k,sat,sys,nv=0,nx=rtk->nx,stat=1,frq,code;
+    uint8_t tag[MAXOBS*2*NFREQ]={0};
 
     time2str(obs[0].time,str,2);
 
@@ -1159,15 +1312,7 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
                            j,opt,obs+i,nav,&rtk->ssat[sat-1]);
             var[nv] +=vart+SQR(C)*vari+var_rs[i];
             if (sys==SYS_GLO&&code==1) var[nv]+=VAR_GLO_IFB;
-            if (opt->robust&&post==0) {
-                double sc=igg3_var_scale(res/sqrt(MAX(var[nv],1e-6)),2.5,5.0);
-                if (sc<=0.0) {
-                    exc[i]=1;
-                    rtk->ssat[sat-1].rejc[frq]++;
-                    continue;
-                }
-                var[nv]*=sc;
-            }
+            tag[nv]=(uint8_t)(sys_i*2+code);
             if (post>0&&code==0&&fabs(res)<=sqrt(var[nv])*THRES_REJECT) {
                 sat_qual_update_emp(&rtk->ssat[sat-1],res,sqrt(var[nv]));
             }
@@ -1203,6 +1348,53 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
               post,str,sat,maxfrq%2?"P":"L",maxfrq/2+1,vmax,azel[1+maxobs*2]*R2D);
         exc[maxobs]=1; rtk->ssat[sat-1].rejc[maxfrq%2]++; stat=0;
         ve[rej]=0;
+    }
+    /* Phase 6B: centered IGG-III robust reweighting on prefit (immune to clock offset) */
+    if (opt->robust&&post<=0&&rtk->epoch>=2&&v&&nv>0) {
+        int b,n_obs=nv;
+        for (b=0;b<10;b++) {
+            double vals[MAXOBS*NFREQ],med,tmp;
+            int cnt=0,a;
+            for (i=0;i<n_obs;i++) {
+                if (tag[i]==b&&fabs(v[i])<500.0) vals[cnt++]=v[i];
+            }
+            if (cnt<4) continue;
+            for (a=0;a<cnt;a++) for (k=a+1;k<cnt;k++) {
+                if (vals[k]<vals[a]) { tmp=vals[a]; vals[a]=vals[k]; vals[k]=tmp; }
+            }
+            med=(cnt%2)?vals[cnt/2]:0.5*(vals[cnt/2-1]+vals[cnt/2]);
+            for (i=0;i<n_obs;i++) {
+                if (tag[i]!=b) continue;
+                double sc=igg3_var_scale((v[i]-med)/sqrt(MAX(var[i],1e-6)),2.5,5.0);
+                var[i]*=(sc<=0.0)?1e4:MIN(sc,1e4);
+            }
+        }
+    }
+    /* Phase 6B: soft vertical-iono prior for newly initialized uncombined satellites */
+    if (opt->ionoopt==IONOOPT_EST&&opt->hybrid_ppp&&post<=0&&v&&H) {
+        double sum_vion=0.0;
+        int n_conv=0;
+        for (i=0;i<n&&i<MAXOBS;i++) {
+            int s=obs[i].sat,ii=II(s,opt);
+            if (!exc[i]&&x[ii]!=0.0&&rtk->P[ii+ii*nx]>0.0&&
+                rtk->P[ii+ii*nx]<SQR(0.3)) {
+                sum_vion+=x[ii];
+                n_conv++;
+            }
+        }
+        if (n_conv>=3) {
+            double mean_vion=sum_vion/n_conv;
+            for (i=0;i<n&&i<MAXOBS&&nv<MAXOBS*2*NFREQ+MAXSAT;i++) {
+                int s=obs[i].sat,ii=II(s,opt);
+                if (!exc[i]&&x[ii]!=0.0&&rtk->P[ii+ii*nx]>SQR(0.5)) {
+                    for (k=0;k<nx;k++) H[k+nx*nv]=0.0;
+                    H[ii+nx*nv]=1.0;
+                    v[nv]=mean_vion-x[ii];
+                    var[nv]=SQR(0.75);
+                    nv++;
+                }
+            }
+        }
     }
     if (R) {
         for (j=0;j<nv;j++) for (i=0;i<nv;i++) R[i+j*nv]=0.0;
@@ -1312,6 +1504,10 @@ extern void pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     time2str(obs[0].time,str,2);
     trace(3,"pppos   : time=%s nx=%d n=%d\n",str,rtk->nx,n);
 
+    if (opt->sateph==EPHOPT_SSRAPC||opt->sateph==EPHOPT_SSRCOM) {
+        satpos_ssr_set_coast(opt->ssr_coast,opt->ssr_coast_max);
+    }
+
     rs=mat(6,n); dts=mat(2,n); var=mat(1,n); azel=zeros(2,n);
 
     for (i=0;i<MAXSAT;i++) for (j=0;j<opt->nf;j++) rtk->ssat[i].fix[j]=0;
@@ -1320,11 +1516,37 @@ extern void pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         rtk->ssat[obs[i].sat-1].snr_base[j] =0;
     }
 
+    /* Phase 6B: compute TDCP delta-position before state prediction & slip repair */
+    memset(&rtk->tdcp_sol,0,sizeof(rtk->tdcp_sol));
+    if ((opt->hybrid_ppp||opt->glide_mode)&&rtk->tdcp_hist.n>0) {
+        tdcp_delta_pos(obs,n,&rtk->tdcp_hist,nav,opt,&rtk->tdcp_sol);
+    }
+
     /* temporal update of ekf states */
-    udstate_ppp(rtk,obs,n,nav);
+    udstate_ppp(rtk,obs,n,nav,&rtk->tdcp_sol);
 
     /* satellite positions and clocks */
     satposs(obs[0].time,obs,n,nav,rtk->opt.sateph,rs,dts,var,svh);
+    if ((opt->sateph==EPHOPT_SSRAPC||opt->sateph==EPHOPT_SSRCOM)&&opt->hybrid_ppp) {
+        int n_ssr_ok=0;
+        for (i=0;i<n&&i<MAXOBS;i++) {
+            if (svh[i]>=0&&norm(rs+i*6,3)>RE_WGS84/2.0) n_ssr_ok++;
+        }
+        for (i=0;i<n&&i<MAXOBS;i++) {
+            if (svh[i]<0||norm(rs+i*6,3)<RE_WGS84/2.0) {
+                satposs(obs[0].time,obs+i,1,nav,EPHOPT_BRDC,
+                        rs+i*6,dts+i*2,var+i,svh+i);
+                if (svh[i]>=0&&norm(rs+i*6,3)>RE_WGS84/2.0) {
+                    /* Heavy downweight when SSR constellation is rich so BRDC wander
+                     * does not bias static SSR accuracy, while preserving fallback
+                     * & TDCP when < 6 SSR SVs are tracked */
+                    var[i]+=(n_ssr_ok>=6)?SQR(6.0):SQR(2.5);
+                }
+            }
+        }
+    }
+    /* Phase 6B: absorb broadcast IODE jumps in GLIDE / hybrid BRDC-fallback mode */
+    glide_absorb_iode_jumps(rtk,obs,n,nav);
     for (i=0;i<n&&i<MAXOBS;i++) {
         sat_qual_info_t sq;
         int s=obs[i].sat;
@@ -1393,6 +1615,10 @@ extern void pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         }
         /* update solution status */
         update_stat(rtk,obs,n,stat);
+
+        if (rtk->sol.stat==SOLQ_PPP||rtk->sol.stat==SOLQ_FIX) {
+            tdcp_update_hist(&rtk->tdcp_hist,obs[0].time,rtk->sol.rr,obs,n);
+        }
 
         if (stat==SOLQ_FIX&&test_hold_amb(rtk)) {
             matcpy(rtk->x,xp,rtk->nx,1);

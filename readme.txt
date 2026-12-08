@@ -110,3 +110,18 @@ RTK RELIABILITY & FALSE-FIX ELIMINATION (Phase 3):
 - Minimum-variance / highest-elevation DD reference satellite selection in ddidx(), direct ix mapping in restamb(), and quality-sorted Partial AR exclusion in manage_amb_LAMBDA() (variance, carrier residual, SNR, rejection history).
 - Constellation-split solution separation cross-check (subset_sep_check(): GPS+QZSS vs Galileo+BeiDou) before accepting borderline or un-held fixes.
 - Enforced post-fit fixed-solution carrier residual & chi-square validation in valpos(), pre-hold stability gating in relpos(), varholdamb covariance floor (>= 1e-4), and flush_holdamb() watchdog recovery on persistent post-hold residual failures.
+
+MEASUREMENT HARNESS, TELEMETRY & UNIFIED SATELLITE QUALITY (Phase 4):
+- Linux-native benchmarking & QC suite in util/bench/ (bench.py, ubx2pos.py, skyplot.py), raw observable QC via convbin -qc (src/obs_qc.c), $OBS/$RF/$AR telemetry at -y 3 (src/rtkpos.c, src/solution.c), and zero-baseline calibration mode (rnx2rtkp -p 10).
+- Unified 3-source satellite & signal quality model (src/sat_qual.c) combining igs20.atx block/clock classes, URA/SISA, online empirical carrier residuals, and obs->code noise weighting across pntpos(), rtkpos(), and ppp(), plus composite sat_qual_ref_score() reference selection.
+
+ADAPTIVE URBAN/CANOPY ENGINE & HARDENED INTEGRITY (Phase 5):
+- Shared robust primitives in src/robust.c: 3-zone IGG-III M-estimator, multi-constellation TDCP/Doppler displacement (tdcp_delta_pos()), and 3-band EWL/WL cycle-slip repair (ewl_wl_repair_sat()).
+- Real-time sky/environment classifier (env_classify_epoch(), env_state_t) adapting eratio, elevation/SNR masks, holdamb damping, cross-frequency C/N0 & CMC weighting, and optional common-frequency inter-system DD (pos1-isdd).
+- Hardened solution-separation integrity (LRO & azimuth-interleaved disjoint-sky subset_sep_check() with FDE feedback) and stateless hold validators (ewl_wl_oneshot_pos(), TDCP drift guard) driving flush_holdamb().
+
+CONTINUOUS FIELD POSITIONING: DATUM BRIDGING, OUTAGE COASTING, HYBRID HAS-PPP & LONG-BASELINE RTK (Phase 6):
+- Seamless RTK <-> HAS-PPP datum bridging (pos2-datumbridge, rtk_ppp_shadow_update(), fb_prepare_epoch(), rtk_ppp_fallback()): tracks r_RTK - r_SSR from unslewed RTK solutions, updates shadow PPP clocks via pntpos(), and rate-limits transition slewing across base outages.
+- Physics-based SSR outage coasting (pos2-ssrcoast, pos2-ssrcoastmax, satpos_ssr_set_coast() in src/ephemeris.c) with damped orbit/clock extrapolation, hrclk decay, and constellation clock-drift variance growth up to 600 s.
+- Hybrid 4-constellation HAS-PPP & GLIDE pass-to-pass mode (pos2-hybridppp, pos2-glide in src/ppp.c & src/pntpos.c): shared TDCP, 3-band slip repair (ewl_wl_repair_sat_m()), centered-median IGG-III, transmission-time satposs() BRDC fallback, and GLIDE IODE step absorption.
+- Long-baseline (10-100 km) RTK optimization (pos2-longbasear in src/rtkpos.c): OU (tau = 900 s) Gauss-Markov ionosphere in udion(), convergence-gated height-aware relative ZWD prior in ddres(), cascaded EWL/WL/NL LAMBDA (cascade_ewl_wl_ar()), iono-aware PAR, and per-PRN SSR/BRDC fallback.

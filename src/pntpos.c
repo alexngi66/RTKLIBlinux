@@ -153,11 +153,23 @@ static double prange(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt,
         freq2=sat2freq(sat,obs->code[f2],nav);
         if (freq1==0.0||freq2==0.0) return 0.0;
 
+        int use_ssr=(opt->sateph==EPHOPT_SSRAPC||opt->sateph==EPHOPT_SSRCOM)&&
+                    nav->ssr[sat-1].t0[0].time!=0&&nav->ssr[sat-1].t0[1].time!=0&&
+                    (nav->ssr[sat-1].t0[4].time!=0||
+                     nav->ssr[sat-1].cbias[obs->code[f1]-1]!=0.0||
+                     nav->ssr[sat-1].cbias[obs->code[f2]-1]!=0.0)&&
+                    (!opt->ssr_coast||
+                     fabs(timediff(obs->time,nav->ssr[sat-1].t0[1]))<=opt->ssr_coast_max);
+        gamma=SQR(freq1/freq2);
+        if (use_ssr) {
+            P1-=nav->ssr[sat-1].cbias[obs->code[f1]-1];
+            P2-=nav->ssr[sat-1].cbias[obs->code[f2]-1];
+            return (P2-gamma*P1)/(1.0-gamma);
+        }
         P1-=code2bias(nav,sys,sat,obs->code[f1],0);
         if (sys!=SYS_GAL||f2!=1) { /* skip GAL P2 code bias for now to match previous version */
             P2-=code2bias(nav,sys,sat,obs->code[f2],0);
         }
-        gamma=SQR(freq1/freq2);
 
         if (sys==SYS_GAL) {
             if (f2==1&&getseleph(SYS_GAL)) { /* F/NAV on E5b */
@@ -179,6 +191,17 @@ static double prange(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt,
         if ((f1=sel_primary_freq(obs,nav,opt))<0) return 0.0;
         P1=obs->P[f1];
         if (P1==0.0) return 0.0;
+        int use_ssr=(opt->sateph==EPHOPT_SSRAPC||opt->sateph==EPHOPT_SSRCOM)&&
+                    nav->ssr[sat-1].t0[0].time!=0&&nav->ssr[sat-1].t0[1].time!=0&&
+                    (nav->ssr[sat-1].t0[4].time!=0||
+                     nav->ssr[sat-1].cbias[obs->code[f1]-1]!=0.0)&&
+                    (!opt->ssr_coast||
+                     fabs(timediff(obs->time,nav->ssr[sat-1].t0[1]))<=opt->ssr_coast_max);
+        if (use_ssr) {
+            P1-=nav->ssr[sat-1].cbias[obs->code[f1]-1];
+            *var=SQR(ERR_CBIAS);
+            return P1;
+        }
         P1-=code2bias(nav,sys,sat,obs->code[f1],0);
         *var=SQR(ERR_CBIAS);
 
@@ -720,8 +743,22 @@ extern int pntpos(const obsd_t *obs, int n, const nav_t *nav,
         opt_.ionoopt=IONOOPT_BRDC;
         opt_.tropopt=TROPOPT_SAAS;
     }
+    if (opt_.sateph==EPHOPT_SSRAPC||opt_.sateph==EPHOPT_SSRCOM) {
+        satpos_ssr_set_coast(opt_.ssr_coast,opt_.ssr_coast_max);
+    }
     /* satellite positions, velocities and clocks */
     satposs(sol->time,obs,n,nav,opt_.sateph,rs,dts,var,svh);
+    if ((opt_.sateph==EPHOPT_SSRAPC||opt_.sateph==EPHOPT_SSRCOM)&&opt_.hybrid_ppp) {
+        for (i=0;i<n;i++) {
+            if (svh[i]<0||norm(rs+i*6,3)<RE_WGS84/2.0) {
+                satposs(sol->time,obs+i,1,nav,EPHOPT_BRDC,
+                        rs+i*6,dts+i*2,var+i,svh+i);
+                if (svh[i]>=0&&norm(rs+i*6,3)>RE_WGS84/2.0) {
+                    var[i]+=SQR(1.5); /* downweight BRDC fallback vs SSR sats */
+                }
+            }
+        }
+    }
     
     /* estimate receiver position and time with pseudorange */
     stat=estpos(obs,n,rs,dts,var,svh,nav,&opt_,sol,azel_,vsat,resp,msg);

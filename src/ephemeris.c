@@ -76,6 +76,7 @@
 /* constants and macros ------------------------------------------------------*/
 
 #define SQR(x)   ((x)*(x))
+#define MAX(x,y) ((x)>(y)?(x):(y))
 
 #define RE_GLO   6378136.0        /* radius of earth (m)            ref [2] */
 #define MU_GPS   3.9860050E14     /* gravitational constant         ref [1] */
@@ -105,10 +106,50 @@
 
 #define MAX_ITER_KEPLER 30        /* max number of iteration of Kepler */
 
-/* ephemeris selections ------------------------------------------------------*/
+/* ephemeris selections & SSR physics coasting config ------------------------*/
 static int eph_sel[]={ /* GPS,GLO,GAL,QZS,BDS,IRN,SBS */
     0,0,0,0,0,0,0
 };
+static int ssr_coast_enable=1;
+static double ssr_coast_max_age=600.0;
+
+extern void satpos_ssr_set_coast(int enable, double max_age)
+{
+    ssr_coast_enable=enable?1:0;
+    ssr_coast_max_age=(max_age>90.0)?max_age:90.0;
+}
+extern void satpos_ssr_get_coast(int *enable, double *max_age)
+{
+    if (enable) *enable=ssr_coast_enable;
+    if (max_age) *max_age=ssr_coast_max_age;
+}
+static double ssr_clk_drift_q(int sat, gtime_t time, const nav_t *nav)
+{
+    int sys=satsys(sat,NULL);
+    const char *type=(nav&&sat>0&&sat<=MAXSAT)?nav->pcvs[sat-1].type:"";
+    (void)time;
+    if (sys==SYS_GAL) {
+        if (*type&&strstr(type,"GALILEO-2")) return 1.0e-8;
+        if (*type&&strstr(type,"GALILEO-1")) return 8.0e-8;
+        return 3.0e-8;
+    }
+    if (sys==SYS_GPS) {
+        if (*type&&strstr(type,"BLOCK III")) return 4.0e-8;
+        if (*type&&strstr(type,"BLOCK IIF")) return 6.0e-8;
+        if (*type&&strstr(type,"BLOCK IIR")) return 1.0e-7;
+        return 1.2e-7;
+    }
+    if (sys==SYS_CMP) {
+        if (*type&&strstr(type,"BEIDOU-3M")) return 4.0e-8;
+        if (*type&&strstr(type,"BEIDOU-3I")) return 6.0e-8;
+        return 8.0e-8;
+    }
+    if (sys==SYS_GLO) {
+        if (*type&&strstr(type,"GLONASS-K")) return 2.0e-7;
+        return 1.0e-6;
+    }
+    return 1.5e-7;
+}
 
 /* variance by ura ephemeris -------------------------------------------------*/
 static double var_uraeph(int sys, int ura)
@@ -656,24 +697,44 @@ static int satpos_ssr(gtime_t time, gtime_t teph, int sat, const nav_t *nav,
     t2=timediff(time,ssr->t0[1]);
     t3=timediff(time,ssr->t0[2]);
 
-    /* ssr orbit and clock correction (ref [4]) */
+    /* ssr orbit and clock correction (ref [4]) + Phase 6A physics coasting */
     double maxage_o=(ssr->udi[0]>MAXAGESSR&&ssr->udi[0]<=300.0)?ssr->udi[0]:MAXAGESSR;
     double maxage_c=(ssr->udi[1]>MAXAGESSR&&ssr->udi[1]<=300.0)?ssr->udi[1]:MAXAGESSR;
-    if (fabs(t1)>maxage_o||fabs(t2)>maxage_c) {
-        trace(2,"age of ssr error: %s sat=%2d t=%.0f %.0f\n",time2str(time,tstr,0),
-              sat,t1,t2);
-        *svh=-1;
-        return 0;
+    double dt_o=MAX(fabs(t1)-maxage_o,0.0);
+    double dt_c=MAX(fabs(t2)-maxage_c,0.0);
+    double t1_eff=t1,t2_eff=t2,dclk_c2;
+
+    if (dt_o>0.0||dt_c>0.0) {
+        if (!ssr_coast_enable||fabs(t1)>ssr_coast_max_age||fabs(t2)>ssr_coast_max_age) {
+            trace(2,"age of ssr error: %s sat=%2d t=%.0f %.0f\n",time2str(time,tstr,0),
+                  sat,t1,t2);
+            *svh=-1;
+            return 0;
+        }
+        /* damped orbit/clock extrapolation beyond nominal UDI window */
+        if (dt_o>0.0) {
+            t1_eff=((t1>=0.0)?1.0:-1.0)*(maxage_o+300.0*(1.0-exp(-dt_o/300.0)));
+        }
+        if (dt_c>0.0) {
+            t2_eff=((t2>=0.0)?1.0:-1.0)*(maxage_c+450.0*(1.0-exp(-dt_c/450.0)));
+        }
     }
-    if (ssr->udi[0]>=1.0) t1-=ssr->udi[0]/2.0;
-    if (ssr->udi[1]>=1.0) t2-=ssr->udi[1]/2.0;
+    if (ssr->udi[0]>=1.0) t1_eff-=ssr->udi[0]/2.0;
+    if (ssr->udi[1]>=1.0) t2_eff-=ssr->udi[1]/2.0;
 
-    for (i=0;i<3;i++) deph[i]=ssr->deph[i]+ssr->ddeph[i]*t1;
-    dclk=ssr->dclk[0]+ssr->dclk[1]*t2+ssr->dclk[2]*t2*t2;
+    for (i=0;i<3;i++) deph[i]=ssr->deph[i]+ssr->ddeph[i]*t1_eff;
+    dclk_c2=(dt_c>0.0)?((t2>=0.0?1.0:-1.0)*maxage_c):t2_eff;
+    dclk=ssr->dclk[0]+ssr->dclk[1]*t2_eff+ssr->dclk[2]*dclk_c2*dclk_c2;
 
-    /* ssr highrate clock correction (ref [4]) */
-    if (ssr->iod[0]==ssr->iod[2]&&ssr->t0[2].time&&fabs(t3)<MAXAGESSR_HRCLK) {
-        dclk+=ssr->hrclk;
+    /* ssr highrate clock correction with exponential decay beyond MAXAGESSR_HRCLK */
+    if (ssr->iod[0]==ssr->iod[2]&&ssr->t0[2].time) {
+        double at3=fabs(t3);
+        if (at3<MAXAGESSR_HRCLK) {
+            dclk+=ssr->hrclk;
+        }
+        else if (ssr_coast_enable&&at3<=120.0) {
+            dclk+=ssr->hrclk*exp(-(at3-MAXAGESSR_HRCLK)/30.0);
+        }
     }
     if (norm(deph,3)>MAXECORSSR||fabs(dclk)>MAXCCORSSR) {
         trace(3,"invalid ssr correction: %s deph=%.1f dclk=%.1f\n",
@@ -716,8 +777,16 @@ static int satpos_ssr(gtime_t time, gtime_t teph, int sat, const nav_t *nav,
     /* t_corr = t_sv - (dts(brdc) + dclk(ssr) / CLIGHT) (ref [10] eq.3.12-7) */
     dts[0]+=dclk/CLIGHT;
 
-    /* variance by ssr ura */
+    /* variance by ssr ura + coasting orbit/clock stability growth */
     *var=var_urassr(ssr->ura);
+    if (dt_o>0.0) {
+        double sig_o=0.0012*dt_o+1.5e-6*dt_o*dt_o;
+        *var+=SQR(sig_o);
+    }
+    if (dt_c>0.0) {
+        double q_clk=ssr_clk_drift_q(sat,time,nav);
+        *var+=q_clk*SQR(dt_c)+1.0e-4*dt_c;
+    }
 
     trace(5,"satpos_ssr: %s sat=%2d deph=%6.3f %6.3f %6.3f er=%6.3f %6.3f %6.3f dclk=%6.3f var=%6.3f\n",
           time2str(time,tstr,2),sat,deph[0],deph[1],deph[2],er[0],er[1],er[2],dclk,*var);

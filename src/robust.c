@@ -223,6 +223,20 @@ extern int tdcp_delta_pos(const obsd_t *obs_cur, int n_cur,
             opt ? opt->sateph : EPHOPT_BRDC, rs_c, dts_c, var_c, svh_c);
     satposs(prev->time, prev->obs, prev->n, nav,
             opt ? opt->sateph : EPHOPT_BRDC, rs_p, dts_p, var_p, svh_p);
+    /* Phase 6B: Hybrid 4-constellation TDCP uses BRDC fallback for uncorrected SVs */
+    if (opt && opt->hybrid_ppp && opt->sateph != EPHOPT_BRDC) {
+        for (i = 0; i < n_match; i++) {
+            int ic = m_ic[i], ip = m_ip[i];
+            if (svh_c[ic] == -1 || norm(rs_c + ic * 6, 3) < RE_WGS84 / 2.0) {
+                satposs(obs_cur[0].time, obs_cur + ic, 1, nav, EPHOPT_BRDC,
+                        rs_c + ic * 6, dts_c + ic * 2, var_c + ic, svh_c + ic);
+            }
+            if (svh_p[ip] == -1 || norm(rs_p + ip * 6, 3) < RE_WGS84 / 2.0) {
+                satposs(prev->time, prev->obs + ip, 1, nav, EPHOPT_BRDC,
+                        rs_p + ip * 6, dts_p + ip * 2, var_p + ip, svh_p + ip);
+            }
+        }
+    }
     ecef2pos(prev->rr, pos);
 
     /* Seed clock step with median range-rate change to stay immune to large jumps */
@@ -371,19 +385,20 @@ extern void tdcp_update_hist(tdcp_hist_t *hist, gtime_t time, const double *rr,
     }
     hist->n = k;
 }
-/* 3-band EWL/WL + TDCP cycle-slip repair for one slipped satellite ----------
+/* 3-band EWL/WL + TDCP cycle-slip repair (cycles or meters for PPP) --------
 * return : number of repaired frequency bands (>= 0)
 *-----------------------------------------------------------------------------*/
-extern int ewl_wl_repair_sat(rtk_t *rtk, int sat, const obsd_t *obs_cur,
-                             const obsd_t *obs_prev, int rcv, const nav_t *nav,
-                             const tdcp_sol_t *tdcp, const double *rr_prev)
+extern int ewl_wl_repair_sat_m(rtk_t *rtk, int sat, const obsd_t *obs_cur,
+                               const obsd_t *obs_prev, int rcv, const nav_t *nav,
+                               const tdcp_sol_t *tdcp, const double *rr_prev,
+                               int unit_meters)
 {
     double rs_c[6], dts_c[2], var_c, rs_p[6], dts_p[2], var_p;
     double ec[3], ep[3], rc, rp, rr_cur[3], drho;
     double freq[NFREQ] = {0}, dN_est[NFREQ] = {0}, dL_obs[NFREQ] = {0};
     int svh_c = 0, svh_p = 0, valid[NFREQ] = {0}, slip_f[NFREQ] = {0};
     int dN_int[NFREQ] = {0}, f, f1, f2, n_valid = 0, n_slipped = 0, n_rep = 0;
-    int nf;
+    int nf, is_ppp, nr_eff, nf_eff;
 
     if (!rtk || !obs_cur || !obs_prev || !nav || !tdcp || !rr_prev) return 0;
     if (rcv != 1 || sat <= 0 || sat > MAXSAT) return 0;
@@ -399,10 +414,21 @@ extern int ewl_wl_repair_sat(rtk_t *rtk, int sat, const obsd_t *obs_cur,
     }
     if (n_slipped == 0) return 0;
 
-    if (!satpos(obs_cur->time, obs_cur->time, sat, rtk->opt.sateph, nav,
-                rs_c, dts_c, &var_c, &svh_c)) return 0;
-    if (!satpos(obs_prev->time, obs_prev->time, sat, rtk->opt.sateph, nav,
-                rs_p, dts_p, &var_p, &svh_p)) return 0;
+    satposs(obs_cur->time, obs_cur, 1, nav, rtk->opt.sateph, rs_c, dts_c, &var_c, &svh_c);
+    if (svh_c < 0 || norm(rs_c, 3) < RE_WGS84 / 2.0) {
+        if (rtk->opt.hybrid_ppp && rtk->opt.sateph != EPHOPT_BRDC) {
+            satposs(obs_cur->time, obs_cur, 1, nav, EPHOPT_BRDC, rs_c, dts_c, &var_c, &svh_c);
+        }
+    }
+    if (svh_c < 0 || norm(rs_c, 3) < RE_WGS84 / 2.0) return 0;
+
+    satposs(obs_prev->time, obs_prev, 1, nav, rtk->opt.sateph, rs_p, dts_p, &var_p, &svh_p);
+    if (svh_p < 0 || norm(rs_p, 3) < RE_WGS84 / 2.0) {
+        if (rtk->opt.hybrid_ppp && rtk->opt.sateph != EPHOPT_BRDC) {
+            satposs(obs_prev->time, obs_prev, 1, nav, EPHOPT_BRDC, rs_p, dts_p, &var_p, &svh_p);
+        }
+    }
+    if (svh_p < 0 || norm(rs_p, 3) < RE_WGS84 / 2.0) return 0;
     if (satexclude(sat, var_c, svh_c, &rtk->opt) ||
         satexclude(sat, var_p, svh_p, &rtk->opt)) return 0;
 
@@ -449,21 +475,55 @@ extern int ewl_wl_repair_sat(rtk_t *rtk, int sat, const obsd_t *obs_cur,
         }
     }
 
-    for (f = 0; f < nf; f++) {
-        int ib = IB(sat, f, &rtk->opt);
-        if (!slip_f[f] || !valid[f]) continue;
-        if (rtk->x[ib] == 0.0) continue;
-        rtk->x[ib] += (double)dN_int[f];
-        rtk->ssat[sat - 1].slip[f] &= (uint8_t)(~LLI_SLIP);
-        rtk->ssat[sat - 1].rejc[f] = 0;
-        rtk->ssat[sat - 1].slip_rep_cnt++;
-        n_rep++;
+    is_ppp = (rtk->opt.mode >= PMODE_PPP_KINEMA && rtk->opt.mode <= PMODE_PPP_FIXED);
+    nf_eff = (rtk->opt.ionoopt == IONOOPT_IFLC) ? 1 : MIN(rtk->opt.nf, NFREQ);
+    nr_eff = is_ppp ? (rtk->nx - nf_eff * MAXSAT) : NR(&rtk->opt);
+    if (nr_eff < 0) return 0;
+
+    if (unit_meters && rtk->opt.ionoopt == IONOOPT_IFLC) {
+        int if1 = -1, if2 = -1;
+        int ib = nr_eff + sat - 1;
+        if (ib < rtk->nx && rtk->x[ib] != 0.0 &&
+            sel_iflc_pair(obs_cur, nav, &rtk->opt, &if1, &if2) &&
+            valid[if1] && valid[if2] && (slip_f[if1] || slip_f[if2])) {
+            double f_a = freq[if1], f_b = freq[if2];
+            double c1 = SQR(f_a) / (SQR(f_a) - SQR(f_b));
+            double c2 = -SQR(f_b) / (SQR(f_a) - SQR(f_b));
+            rtk->x[ib] += c1 * dN_int[if1] * (CLIGHT / f_a) +
+                          c2 * dN_int[if2] * (CLIGHT / f_b);
+            for (f = 0; f < nf; f++) {
+                if (slip_f[f] && valid[f]) {
+                    rtk->ssat[sat - 1].slip[f] &= (uint8_t)(~LLI_SLIP);
+                    rtk->ssat[sat - 1].rejc[f] = 0;
+                    rtk->ssat[sat - 1].slip_rep_cnt++;
+                    n_rep++;
+                }
+            }
+        }
+    }
+    else {
+        for (f = 0; f < nf; f++) {
+            int ib = nr_eff + MAXSAT * f + sat - 1;
+            if (!slip_f[f] || !valid[f]) continue;
+            if (ib < 0 || ib >= rtk->nx || rtk->x[ib] == 0.0) continue;
+            rtk->x[ib] += unit_meters ? ((double)dN_int[f] * (CLIGHT / freq[f])) : (double)dN_int[f];
+            rtk->ssat[sat - 1].slip[f] &= (uint8_t)(~LLI_SLIP);
+            rtk->ssat[sat - 1].rejc[f] = 0;
+            rtk->ssat[sat - 1].slip_rep_cnt++;
+            n_rep++;
+        }
     }
     if (n_rep > 0) {
-        trace(3, "ewl_wl_repair: sat=%3d repaired %d bands (tdcp_n=%d rms=%.4f)\n",
-              sat, n_rep, tdcp->n_used, tdcp->rms);
+        trace(3, "ewl_wl_repair: sat=%3d repaired %d bands (tdcp_n=%d rms=%.4f unit_m=%d)\n",
+              sat, n_rep, tdcp->n_used, tdcp->rms, unit_meters);
     }
     return n_rep;
+}
+extern int ewl_wl_repair_sat(rtk_t *rtk, int sat, const obsd_t *obs_cur,
+                             const obsd_t *obs_prev, int rcv, const nav_t *nav,
+                             const tdcp_sol_t *tdcp, const double *rr_prev)
+{
+    return ewl_wl_repair_sat_m(rtk, sat, obs_cur, obs_prev, rcv, nav, tdcp, rr_prev, 0);
 }
 /* one-shot stateless EWL/WL carrier solver for hold validation ---------------
 * args   : obsd_t *obs       I  rover (0..nu-1) + base (nu..nu+nr-1)
