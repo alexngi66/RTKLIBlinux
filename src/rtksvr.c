@@ -735,6 +735,9 @@ static void *rtksvrthread(void *arg)
             }
             /* rtk positioning */
             rtksvrlock(svr);
+            if (svr->raw[0].rf_mon.nblocks>0) {
+                svr->rtk.rf_mon=svr->raw[0].rf_mon;
+            }
             rtkpos(&svr->rtk,obs.data,obs.n,&svr->nav);
             if (svr->rtcm[1].staid>0) svr->rtk.sol.refstationid=svr->rtcm[1].staid;
             rtksvrunlock(svr);

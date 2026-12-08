@@ -49,9 +49,10 @@
 
 /* pseudorange measurement error variance ------------------------------------*/
 static double varerr(const prcopt_t *opt, const obsd_t *obs, double el, int sys,
-                     int f1)
+                     int f1, const nav_t *nav)
 {
     double fact=1.0,varr,er;
+    sat_qual_info_t sq;
 
     switch (sys) {
         case SYS_GPS: fact *= EFACT_GPS; break;
@@ -64,6 +65,8 @@ static double varerr(const prcopt_t *opt, const obsd_t *obs, double el, int sys,
     }
     if (el<MIN_EL) el=MIN_EL;
     if (f1<0||f1>=NFREQ) f1=0;
+    sat_qual_classify(obs->sat,obs->time,nav,&sq);
+    fact*=(sq.hw_factor>1.0?sq.hw_factor:1.0)*sat_qual_sig_factor(sys,obs->code[f1],1);
     er=opt->eratio[f1]>0.0?opt->eratio[f1]:opt->eratio[0];
     /* var = R^2*(a^2 + (b^2/sin(el) + c^2*(10^(0.1*(snr_max-snr)))) + (d*rcv_std)^2) */
     varr=SQR(opt->err[1])+SQR(opt->err[2])/sin(el);
@@ -73,6 +76,9 @@ static double varerr(const prcopt_t *opt, const obsd_t *obs, double el, int sys,
     varr*=SQR(er);
     if (opt->err[7]>0.0) {
         varr+=SQR(opt->err[7]*obs->Pstd[f1]);
+    }
+    if (sys==SYS_GPS&&f1==2&&opt->sateph<EPHOPT_SSRAPC) {
+        varr+=sq.l5_ifcb_var;
     }
     if (opt->ionoopt==IONOOPT_IFLC) varr*=SQR(3.0); /* iono-free */
     return SQR(fact)*varr;
@@ -291,7 +297,8 @@ static int rescode(int iter, const obsd_t *obs, int n, const double *rs,
                    const double *dts, const double *vare, const int *svh,
                    const nav_t *nav, const double *x, const prcopt_t *opt,
                    double *v, double *H, double *var,
-                   double *azel, int *vsat, double *resp, int *ns)
+                   double *azel, int *vsat, double *resp, int *ns,
+                   double *rscale)
 {
     gtime_t time;
     double r,freq,dion=0.0,dtrp=0.0,vmeas,vion=0.0,vtrp=0.0,rr[3],pos[3],dtr,e[3],P;
@@ -370,7 +377,18 @@ static int rescode(int iter, const obsd_t *obs, int n, const double *rs,
         
         /* variance of pseudorange error */
         var[nv]=vare[i]+vmeas+vion+vtrp;
-        var[nv++]+=varerr(opt,&obs[i],azel[1+i*2],sys,f1);
+        var[nv]+=varerr(opt,&obs[i],azel[1+i*2],sys,f1,nav);
+        if (opt->robust&&rscale) {
+            if (iter==3||iter==4) {
+                double sc=igg3_var_scale(v[nv]/sqrt(MAX(var[nv],1e-4)),2.5,5.0);
+                double next_sc=(sc>0.0&&sc<1e4)?sc:1e4;
+                if (next_sc>rscale[i]) rscale[i]=next_sc;
+            }
+            if (iter>=3&&rscale[i]>1.0) {
+                var[nv]*=rscale[i];
+            }
+        }
+        nv++;
         trace(4,"sat=%2d azel=%5.1f %4.1f res=%7.3f sig=%5.3f\n",obs[i].sat,
               azel[i*2]*R2D,azel[1+i*2]*R2D,resp[i],sqrt(var[nv-1]));
     }
@@ -419,7 +437,7 @@ static int estpos(const obsd_t *obs, int n, const double *rs, const double *dts,
                   const prcopt_t *opt, sol_t *sol, double *azel,
                   int *vsat, double *resp, char *msg)
 {
-    double x[NX]={0},dx[NX],Q[NX*NX],*v,*H,*var,sig;
+    double x[NX]={0},dx[NX],Q[NX*NX],*v,*H,*var,sig,rscale[MAXOBS];
     int i,j,k,info,stat,nv,ns;
     
     trace(3,"estpos  : n=%d\n",n);
@@ -427,12 +445,13 @@ static int estpos(const obsd_t *obs, int n, const double *rs, const double *dts,
     v=mat(n+NX-3,1); H=mat(NX,n+NX-3); var=mat(n+NX-3,1);
     
     for (i=0;i<3;i++) x[i]=sol->rr[i];
+    for (i=0;i<MAXOBS;i++) rscale[i]=1.0;
 
     for (i=0;i<MAXITR;i++) {
 
         /* pseudorange residuals (m) */
         nv=rescode(i,obs,n,rs,dts,vare,svh,nav,x,opt,v,H,var,azel,vsat,resp,
-                   &ns);
+                   &ns,rscale);
         
         if (nv<NX) {
             sprintf(msg,"lack of valid sats ns=%d",nv);

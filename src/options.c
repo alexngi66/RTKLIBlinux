@@ -42,7 +42,7 @@ static char snrmask_[NFREQ][1024];
 
 /* system options table ------------------------------------------------------*/
 #define SWTOPT  "0:off,1:on"
-#define MODOPT  "0:single,1:dgps,2:kinematic,3:static,4:static-start,5:movingbase,6:fixed,7:ppp-kine,8:ppp-static,9:ppp-fixed"
+#define MODOPT  "0:single,1:dgps,2:kinematic,3:static,4:static-start,5:movingbase,6:fixed,7:ppp-kine,8:ppp-static,9:ppp-fixed,10:zero-base"
 #define FRQOPT  "1:l1,2:l1+l2,3:l1+l2+l5,4:l1+l2+l5+l6,5:l1+l2+l5+l6+b1c,6:all"
 #define TYPOPT  "0:forward,1:backward,2:combined,3:combined-nophasereset"
 #define IONOPT  "0:off,1:brdc,2:sbas,3:dual-freq,4:est-stec,5:ionex-tec,6:qzs-brdc"
@@ -58,7 +58,7 @@ static char snrmask_[NFREQ][1024];
 #define HGTOPT  "0:ellipsoidal,1:geodetic"
 #define GEOOPT  "0:internal,1:egm96,2:egm08_2.5,3:egm08_1,4:gsi2000"
 #define STAOPT  "0:all,1:single"
-#define STSOPT  "0:off,1:state,2:residual"
+#define STSOPT  "0:off,1:state,2:residual,3:diag"
 #define ARMOPT  "0:off,1:continuous,2:instantaneous,3:fix-and-hold"
 #define POSOPT  "0:llh,1:xyz,2:single,3:posfile,4:rinexhead,5:rtcm"
 #define TIDEOPT "0:off,1:solid,2:otl,3:solid+otl,4:spole,5:solid+spole,6:otl+spole,7:solid+otl+spole"
@@ -127,6 +127,9 @@ EXPORT opt_t sysopts[]={
     {"pos2-niter",      0,  (void *)&prcopt_.niter,      ""     },
     {"pos2-baselen",    1,  (void *)&prcopt_.baseline[0],"m"    },
     {"pos2-basesig",    1,  (void *)&prcopt_.baseline[1],"m"    },
+    {"pos2-robust",     3,  (void *)&prcopt_.robust,     SWTOPT },
+    {"pos2-envadapt",   3,  (void *)&prcopt_.env_adapt,  SWTOPT },
+    {"pos2-isdd",       3,  (void *)&prcopt_.isdd_mode,  SWTOPT },
     
     {"out-solformat",   3,  (void *)&solopt_.posf,       SOLOPT },
     {"out-outhead",     3,  (void *)&solopt_.outhead,    SWTOPT },

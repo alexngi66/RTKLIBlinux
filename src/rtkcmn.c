@@ -230,7 +230,10 @@ const prcopt_t prcopt_default={ /* defaults processing options */
     {0},{0},{0},                /* baseline,ru,rb */
     {"",""},                    /* anttype */
     {{0}},{{0}},{0},            /* antdel,pcv,exsats */
-    1,1                         /* maxaveep,initrst */
+    1,1,                        /* maxaveep,initrst */
+    0,{"",""},{0},0,{{{{0}}}},  /* outsingle,rnxopt,posopt,syncsol,odisp */
+    0,"",                       /* freqopt,pppopt */
+    1,1,0                       /* robust,env_adapt,isdd_mode */
 };
 const solopt_t solopt_default={ /* defaults solution output options */
     SOLF_LLH,TIMES_GPST,1,3,    /* posf,times,timef,timeu */

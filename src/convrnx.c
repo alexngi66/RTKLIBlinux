@@ -1401,6 +1401,8 @@ static int convrnx_s(int sess, int format, rnxopt_t *opt, const char *file,
     FILE *fp_ssr=NULL;
     rtcm_t rtcm_ssr={0};
     int ssr_bytes=0;
+    obs_qc_t *qc=NULL;
+    gtime_t last_rf_time={0};
     if (opt->ssrfile[0]) {
         if (!init_rtcm(&rtcm_ssr)) {
             closefile(ofp,opt,str->nav);
@@ -1411,6 +1413,9 @@ static int convrnx_s(int sess, int format, rnxopt_t *opt, const char *file,
         if (!(fp_ssr=fopen(opt->ssrfile,"wb"))) {
             showmsg("open error: %s",opt->ssrfile);
         }
+    }
+    if (opt->qcfile[0]) {
+        qc=obs_qc_create(norm(opt->apppos,3)>RE_WGS84/2?opt->apppos:NULL);
     }
     str->time=str->tstart;
     
@@ -1477,12 +1482,39 @@ static int convrnx_s(int sess, int format, rnxopt_t *opt, const char *file,
             if (type==1&&!opt->autopos&&norm(opt->apppos,3)<=0.0) {
                 setopt_apppos(str,opt);
             }
+            if (qc) {
+                if (str->format<=MAXRCVFMT&&str->raw.rf_mon.nblocks>0&&
+                    (last_rf_time.time==0||timediff(str->raw.rf_mon.time,last_rf_time)!=0.0)) {
+                    obs_qc_rf(qc,&str->raw.rf_mon);
+                    last_rf_time=str->raw.rf_mon.time;
+                }
+                if (type==1&&str->obs&&str->obs->n>0) {
+                    obs_qc_epoch(qc,str->obs->data,str->obs->n,str->nav);
+                }
+            }
         }
         /* close stream file */
         close_strfile(str);
     }
     /* close output files */
     closefile(ofp,opt,str->nav);
+    if (qc) {
+        char qc_json[1200],qc_csv[1200],qc_sky[1200],qc_base[1024];
+        char *dot;
+        strncpy(qc_base,opt->qcfile,sizeof(qc_base)-1);
+        qc_base[sizeof(qc_base)-1]='\0';
+        dot=strrchr(qc_base,'.');
+        if (dot&&(!strcmp(dot,".json")||!strcmp(dot,".csv"))) *dot='\0';
+        snprintf(qc_json,sizeof(qc_json),"%s_qc.json",qc_base);
+        snprintf(qc_csv,sizeof(qc_csv),"%s_qc.csv",qc_base);
+        snprintf(qc_sky,sizeof(qc_sky),"%s_skygrid.csv",qc_base);
+        obs_qc_finalize(qc);
+        obs_qc_write_json(qc,qc_json);
+        obs_qc_write_csv(qc,qc_csv);
+        obs_qc_write_skygrid_csv(qc,qc_sky);
+        obs_qc_free(qc);
+        qc=NULL;
+    }
     if (fp_ssr) {
         fclose(fp_ssr);
         if (ssr_bytes<=0) remove(opt->ssrfile);

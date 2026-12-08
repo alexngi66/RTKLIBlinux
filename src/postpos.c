@@ -179,7 +179,8 @@ static void outheader(FILE *fp, const char **file, int n, const prcopt_t *popt,
     if (sopt->outopt) {
         outprcopt(fp,popt);
     }
-    if (PMODE_DGPS<=popt->mode&&popt->mode<=PMODE_FIXED&&popt->mode!=PMODE_MOVEB) {
+    if ((PMODE_DGPS<=popt->mode&&popt->mode<=PMODE_FIXED&&popt->mode!=PMODE_MOVEB)||
+        popt->mode==PMODE_ZEROBASE) {
         fprintf(fp,"%s ref pos   : ",COMMENTH);
         outrpos(fp,popt->rb,sopt);
         fprintf(fp,"\n");
@@ -1127,6 +1128,14 @@ static int execses(gtime_t ts, gtime_t te, double ti, const prcopt_t *popt,
             free(rtk_ptr);
             return 0;
         }
+    }
+    else if (popt_.mode==PMODE_ZEROBASE) {
+        if (!antpos(&popt_,2,&obss,&navs,stas,fopt->stapos)) {
+            freeobsnav(&obss,&navs);
+            free(rtk_ptr);
+            return 0;
+        }
+        matcpy(popt_.ru,popt_.rb,3,1);
     }
     else if (PMODE_DGPS<=popt_.mode&&popt_.mode<=PMODE_STATIC_START) {
         if (!antpos(&popt_,2,&obss,&navs,stas,fopt->stapos)) {

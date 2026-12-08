@@ -286,7 +286,7 @@ extern "C" {
 #define MAXSTRRTK   8                   /* max number of stream in RTK server */
 #define MAXSBSMSG   32                  /* max number of SBAS msg in RTK server */
 #define MAXSOLLEN   512                 /* max line length of solution message */
-#define MAXSOLMSG   32768               /* max length of solution messages */
+#define MAXSOLMSG   65536               /* max length of solution messages */
 #define MAXRAWLEN   16384               /* max length of receiver raw message */
 #define MAXERRMSG   4096                /* max length of error/warning message */
 #define MAXANT      64                  /* max length of station name/antenna type */
@@ -398,6 +398,7 @@ extern "C" {
 #define PMODE_PPP_KINEMA 7              /* positioning mode: PPP-kinemaric */
 #define PMODE_PPP_STATIC 8              /* positioning mode: PPP-static */
 #define PMODE_PPP_FIXED 9               /* positioning mode: PPP-fixed */
+#define PMODE_ZEROBASE 10               /* positioning mode: zero-baseline diag */
 
 #define SOLF_LLH    0                   /* solution format: lat/lon/height */
 #define SOLF_XYZ    1                   /* solution format: x/y/z-ecef */
@@ -456,6 +457,16 @@ extern "C" {
 #define GLO_ARMODE_ON 1                 /* GLO AR mode: on */
 #define GLO_ARMODE_AUTOCAL 2            /* GLO AR mode: autocal */
 #define GLO_ARMODE_FIXHOLD 3            /* GLO AR mode: fix and hold */
+
+#define ENV_OPENSKY     0               /* environment: open sky */
+#define ENV_CANOPY      1               /* environment: foliage/canopy */
+#define ENV_WALL        2               /* environment: near-wall asymmetric */
+#define ENV_URBAN_MIXED 3               /* environment: wall + canopy mixed */
+
+#define HOLDVAL_CODEDGNSS 0x01          /* stateless hold validator: wideband code DGNSS */
+#define HOLDVAL_EWLWL     0x02          /* stateless hold validator: 1-shot EWL/WL carrier */
+#define HOLDVAL_INSTSUB   0x04          /* stateless hold validator: 1-shot disjoint AR */
+#define HOLDVAL_TDCP      0x08          /* stateless hold validator: TDCP displacement */
 
 #define SBSOPT_LCORR 1                  /* SBAS option: long term correction */
 #define SBSOPT_FCORR 2                  /* SBAS option: fast correction */
@@ -1105,6 +1116,9 @@ typedef struct {        /* processing options type */
     double odisp[2][2][11][3]; // Ocean tide loading parameters {rov,base}{amp,phase}
     int  freqopt;       /* disable L2-AR */
     char pppopt[256];   /* ppp option */
+    int  robust;        /* Phase 5 robust/TDCP/slip-repair/integrity mode (0:off,1:on) */
+    int  env_adapt;     /* Phase 5B environment classifier & adaptive tuning (0:off,1:on) */
+    int  isdd_mode;     /* Phase 5B common-freq inter-system DD in obstructed mode (0:off,1:on) */
 } prcopt_t;
 
 typedef struct {        /* solution options type */
@@ -1188,6 +1202,7 @@ typedef struct {        /* RINEX options type */
     double shift[RNX_NUMSYS][MAXOBSTYPE]; /* phase shift (cyc) {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
     int nobs[RNX_NUMSYS]; /* number of obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
     char ssrfile[1024]; /* output RTCM3 SSR file path (empty: none) */
+    char qcfile[1024];  /* output raw obs QC file prefix (empty: none) */
 } rnxopt_t;
 
 typedef struct {        /* satellite status type */
@@ -1213,6 +1228,18 @@ typedef struct {        /* satellite status type */
     double phw;         /* phase windup (cycle) */
     gtime_t pt[2][NFREQ]; /* previous carrier-phase time */
     double  ph[2][NFREQ]; /* previous carrier-phase observable (cycle) */
+    uint8_t lli[NFREQ]; /* rover LLI flags (incl. LLI_HALFC/LLI_HALFA) */
+    float pstd[NFREQ];  /* rover reported code std (m) */
+    float lstd[NFREQ];  /* rover reported phase std (cyc) */
+    double ura_var;     /* broadcast/SSR orbit+clock variance (m^2) */
+    double emp_var;     /* online empirical residual variance factor */
+    float hw_factor;    /* satellite hardware/clock weighting factor */
+    uint8_t orb_class;  /* SVORB_??? orbit class */
+    uint8_t clk_class;  /* SVCLK_??? clock class */
+    float nlos_var[NFREQ]; /* cross-freq C/N0 & dCMC NLOS variance scale (>=1.0) */
+    double cmc_prev[NFREQ]; /* previous rover code-minus-carrier (m) */
+    gtime_t cmc_pt[NFREQ]; /* previous CMC epoch time */
+    uint32_t slip_rep_cnt; /* repaired cycle-slip count */
 } ssat_t;
 
 typedef struct {        /* ambiguity control type */
@@ -1223,6 +1250,57 @@ typedef struct {        /* ambiguity control type */
     int fixcnt;         /* fix count */
     char flags[MAXSAT]; /* fix flags */
 } ambc_t;
+
+typedef struct {        /* UBX-MON-RF summary (up to 4 RF blocks) */
+    gtime_t time;
+    uint8_t nblocks;
+    uint8_t jam_state[4];
+    uint8_t ant_status[4];
+    uint8_t ant_power[4];
+    uint8_t jam_ind[4];
+    uint16_t noise[4];
+    uint16_t agc[4];
+} rcv_rf_mon_t;
+
+typedef struct {        /* AR validation diagnostics for $AR telemetry */
+    int nb, ns;         /* number of DD ambiguities / unique SVs */
+    float ratio, thres; /* AR ratio / effective threshold */
+    float bsr;          /* Teunissen bootstrapped success rate */
+    float s0, s1;       /* best / second-best integer residual norms */
+    float chi2_float;   /* float carrier chi2 */
+    float chi2_fix;     /* fixed carrier chi2 */
+    float sep_h, sep_v; /* subset separation horiz/vert (m) */
+    int sep_pass;       /* 1:pass, 0:fail, -1:skipped */
+} ar_diag_t;
+
+typedef struct {        /* Phase 5B real-time sky/environment classifier state */
+    int mode;           /* ENV_OPENSKY/CANOPY/WALL/URBAN_MIXED */
+    float canopy_score; /* 0..1 smoothed canopy score */
+    float wall_score;   /* 0..1 smoothed wall asymmetry score */
+    float az_asym;      /* mean resultant vector length R (0..1) */
+    float high_el_low_snr; /* fraction of el>=35deg SVs with SNR<38 dB-Hz */
+    float snr_fading_rms;  /* epoch-to-epoch dSNR RMS (dB-Hz) */
+    float halfc_slip_rate; /* fraction of signals with HALFC/SLIP */
+    float cmc_spread;   /* median |dCMC| across active signals (m) */
+    float prev_snr[MAXSAT][NFREQ]; /* previous rover SNR */
+} env_state_t;
+
+typedef struct {        /* Phase 5A TDCP / Doppler delta-position result */
+    int mode;           /* 0:none, 1:TDCP, 2:Doppler */
+    int n_used;         /* number of carrier/Doppler obs used */
+    double dt;          /* time difference t_cur - t_prev (s) */
+    double dr[3];       /* ECEF displacement r(t) - r(t-1) (m) */
+    double cov[9];      /* 3x3 displacement covariance (m^2) */
+    double dclk;        /* common receiver clock step c*dt_r (m) */
+    double rms;         /* post-fit residual RMS (m) */
+} tdcp_sol_t;
+
+typedef struct {        /* Phase 5A previous-epoch observation snapshot for TDCP */
+    gtime_t time;       /* previous epoch time */
+    double rr[3];       /* previous rover ECEF position (m) */
+    int n;              /* number of stored observations */
+    obsd_t obs[MAXOBS]; /* rover observations */
+} tdcp_hist_t;
 
 typedef struct {        /* RTK control/result type */
     sol_t  sol;         /* RTK solution */
@@ -1248,6 +1326,14 @@ typedef struct {        /* RTK control/result type */
     int hold_fail_cnt;  /* consecutive post-hold residual/fix failure epochs */
     int hold_stab_cnt;  /* consecutive stable fixed epochs before hold */
     double hold_prev_xa[3]; /* previous fixed ECEF position for stability gate */
+    rcv_rf_mon_t rf_mon; /* latest RF monitor telemetry */
+    ar_diag_t ar_diag;  /* latest AR validation diagnostics */
+    void *zbase_ctx;    /* zero-baseline calibration accumulator */
+    env_state_t env;    /* Phase 5B environment classifier state */
+    tdcp_hist_t tdcp_hist; /* Phase 5A previous epoch snapshot */
+    tdcp_sol_t tdcp_sol;   /* Phase 5A latest TDCP/Doppler delta-r */
+    int sep_suspect_sat;   /* Phase 5C targeted FDE suspect satellite */
+    int hold_val_flags;    /* Phase 5C stateless hold validator flags */
 } rtk_t;
 
 typedef struct {        /* Galileo E6-B C/NAV HAS page */
@@ -1270,17 +1356,6 @@ typedef struct {        /* Galileo E1-B I/NAV word + OSNMA payload */
     uint8_t word[16];   /* 128-bit I/NAV word (112 even + 16 odd) */
     uint8_t osnma[5];   /* 40-bit OSNMA field (8b HKROOT + 32b MACK) */
 } gal_inav_osnma_t;
-
-typedef struct {        /* UBX-MON-RF summary (up to 4 RF blocks) */
-    gtime_t time;
-    uint8_t nblocks;
-    uint8_t jam_state[4];
-    uint8_t ant_status[4];
-    uint8_t ant_power[4];
-    uint8_t jam_ind[4];
-    uint16_t noise[4];
-    uint16_t agc[4];
-} rcv_rf_mon_t;
 
 typedef struct {        /* UBX-RXM-COR correction status summary */
     gtime_t time;
@@ -1775,6 +1850,66 @@ EXPORT int decode_gps_cnav(const uint8_t *buff, int sat, gtime_t time,
                            eph_t *eph, double *ion, double *utc);
 EXPORT void gal_has_free(void *ctx);
 EXPORT int  gal_has_decode_page(raw_t *raw);
+
+/* satellite and signal quality functions ------------------------------------*/
+#define SVCLK_UNKNOWN 0
+#define SVCLK_PHM     1                 /* Galileo FOC PHM */
+#define SVCLK_RB_NEW  2                 /* GPS III/IIF, GAL IOV, BDS-3, GLO-K */
+#define SVCLK_RB_OLD  3                 /* GPS IIR/IIR-M, BDS-2 */
+#define SVCLK_CS      4                 /* GPS II/IIA, GLO-M */
+
+#define SVORB_UNKNOWN 0
+#define SVORB_MEO     1
+#define SVORB_IGSO    2
+#define SVORB_GEO     3
+#define SVORB_ECC     4
+
+typedef struct {
+    int clk_class;
+    int orb_class;
+    double hw_factor;
+    double clk_drift_q;
+    double l5_ifcb_var;
+} sat_qual_info_t;
+
+EXPORT void   sat_qual_classify(int sat, gtime_t time, const nav_t *nav,
+                                sat_qual_info_t *info);
+EXPORT double sat_qual_sig_factor(int sys, uint8_t code, int is_code);
+EXPORT void   sat_qual_update_emp(ssat_t *ssat, double res, double meas_std);
+EXPORT double sat_qual_ref_score(int sat, gtime_t time, const nav_t *nav,
+                                 const ssat_t *ssat, int frq, double meas_var,
+                                 int has_slip, int has_halfc);
+
+/* Phase 5 shared robust primitives & environment classifier -----------------*/
+EXPORT double igg3_weight(double std_res, double k0, double k1);
+EXPORT double igg3_var_scale(double std_res, double k0, double k1);
+EXPORT int    tdcp_delta_pos(const obsd_t *obs_cur, int n_cur,
+                             const tdcp_hist_t *prev, const nav_t *nav,
+                             const prcopt_t *opt, tdcp_sol_t *sol);
+EXPORT void   tdcp_update_hist(tdcp_hist_t *hist, gtime_t time,
+                               const double *rr, const obsd_t *obs, int n);
+EXPORT int    ewl_wl_repair_sat(rtk_t *rtk, int sat, const obsd_t *obs_cur,
+                                const obsd_t *obs_prev, int rcv,
+                                const nav_t *nav, const tdcp_sol_t *tdcp,
+                                const double *rr_prev);
+EXPORT int    ewl_wl_oneshot_pos(const obsd_t *obs, int nu, int nr,
+                                 const nav_t *nav, const prcopt_t *opt,
+                                 const double *rb, const double *approx_rr,
+                                 double *pos_out, double *cov_out, int *n_used);
+EXPORT void   env_classify_epoch(env_state_t *env, ssat_t *ssat,
+                                 const obsd_t *obs, int nu, const double *azel,
+                                 const nav_t *nav, const prcopt_t *opt);
+
+/* raw observable quality control functions ----------------------------------*/
+typedef struct obs_qc_tag obs_qc_t;
+EXPORT obs_qc_t *obs_qc_create(const double *approx_xyz);
+EXPORT void obs_qc_free(obs_qc_t *qc);
+EXPORT void obs_qc_rf(obs_qc_t *qc, const rcv_rf_mon_t *rf);
+EXPORT void obs_qc_epoch(obs_qc_t *qc, const obsd_t *obs, int n, const nav_t *nav);
+EXPORT void obs_qc_finalize(obs_qc_t *qc);
+EXPORT int  obs_qc_write_json(const obs_qc_t *qc, const char *path);
+EXPORT int  obs_qc_write_csv(const obs_qc_t *qc, const char *path);
+EXPORT int  obs_qc_write_skygrid_csv(const obs_qc_t *qc, const char *path);
 
 EXPORT int init_raw   (raw_t *raw, int format);
 EXPORT void free_raw  (raw_t *raw);

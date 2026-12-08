@@ -1543,7 +1543,7 @@ extern int outprcopts(uint8_t *buff, const prcopt_t *opt)
     };
     const char *s1[]={
         "Single","DGPS","Kinematic","Static","Static-Start","Moving-Base","Fixed",
-        "PPP Kinematic","PPP Static","PPP Fixed","","",""
+        "PPP Kinematic","PPP Static","PPP Fixed","Zero-Base","",""
     };
     const char *s2[]={
         "L1","L1+L2/E5b","L1+L2/E5b+L5","L1+L2/E5b+L5+L6","L1+2+3+4+5","L1+2+3+4+5+6","","",""
@@ -1600,7 +1600,7 @@ extern int outprcopts(uint8_t *buff, const prcopt_t *opt)
             if (opt->navsys&sys[i]) p+=sprintf(p," %s",s7[i]);
         }
     p+=sprintf(p,"\r\n");
-    if (PMODE_KINEMA<=opt->mode&&opt->mode<=PMODE_FIXED) {
+    if ((PMODE_KINEMA<=opt->mode&&opt->mode<=PMODE_FIXED)||opt->mode==PMODE_ZEROBASE) {
         p+=sprintf(p,"%s amb res   : %s\r\n",COMMENTH,s8[opt->modear]);
         if (opt->navsys&SYS_GLO) {
             p+=sprintf(p,"%s amb glo   : %s\r\n",COMMENTH,s9[opt->glomodear]);
@@ -1617,7 +1617,7 @@ extern int outprcopts(uint8_t *buff, const prcopt_t *opt)
                    opt->baseline[0],opt->baseline[1]);
     }
     for (i=0;i<2;i++) {
-        if (opt->mode==PMODE_SINGLE||(i>=1&&opt->mode>PMODE_FIXED)) continue;
+        if (opt->mode==PMODE_SINGLE||(i>=1&&opt->mode>PMODE_FIXED&&opt->mode!=PMODE_ZEROBASE)) continue;
         p+=sprintf(p,"%s antenna%d  : %-21s (%7.4f %7.4f %7.4f)\r\n",COMMENTH,
                    i+1,opt->anttype[i],opt->antdel[i][0],opt->antdel[i][1],
                    opt->antdel[i][2]);

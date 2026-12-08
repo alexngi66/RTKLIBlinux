@@ -338,14 +338,15 @@ static int model_phw(gtime_t time, int sat, const char *type, int opt,
 }
 /* measurement error variance ------------------------------------------------*/
 static double varerr(int sat, int sys, double el, double snr_rover,
-                     int f, const prcopt_t *opt, const obsd_t *obs)
+                     int f, const prcopt_t *opt, const obsd_t *obs,
+                     const nav_t *nav, const ssat_t *ssat)
 {
-    (void)sat;
     double a,b,e;
     double snr_max=opt->err[5];
     double fact=1.0;
     double sinel=sin(el),var;
     int frq,code;
+    sat_qual_info_t sq;
 
     frq=f/2;code=f%2; /* 0=phase, 1=code */
     /* increase variance for pseudoranges */
@@ -365,6 +366,9 @@ static double varerr(int sat, int sys, double el, double snr_rover,
     if (sys==SYS_GPS||sys==SYS_QZS) {
         if (frq==2) fact*=EFACT_GPS_L5; /* GPS/QZS L5 error factor */
     }
+    sat_qual_classify(sat,obs->time,nav,&sq);
+    fact*=MAX(sq.hw_factor,1.0);
+    if (code) fact*=sat_qual_sig_factor(sys,obs->code[frq],code);
     /* adjust variance for config parameters */
     a=fact*opt->err[1];  /* base term */
     b=fact*opt->err[2];  /* el term */
@@ -377,6 +381,12 @@ static double varerr(int sat, int sys, double el, double snr_rover,
     if (opt->err[7]>0.0) {   /* add rcvr stdevs term */
         if (code) var+=SQR(opt->err[7]*obs->Pstd[frq]);
         else var+=SQR(opt->err[7]*obs->Lstd[frq]*0.2);
+    }
+    if (sys==SYS_GPS&&frq==2&&sq.l5_ifcb_var>0.0&&opt->sateph<EPHOPT_SSRAPC) {
+        var+=code?sq.l5_ifcb_var:(0.25*sq.l5_ifcb_var);
+    }
+    if (ssat&&ssat->emp_var>1.0) {
+        var*=ssat->emp_var;
     }
     /* FIXME: the scaling factor is not 3 for other signals/constellations than GPS L1/L2 */
     var*=(opt->ionoopt==IONOOPT_IFLC)?SQR(3.0):1.0;
@@ -1146,9 +1156,21 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
             /* variance */
             var[nv]=varerr(sat,sys,azel[1+i*2],
                            rtk->ssat[sat-1].snr_rover[frq],
-                           j,opt,obs+i);
+                           j,opt,obs+i,nav,&rtk->ssat[sat-1]);
             var[nv] +=vart+SQR(C)*vari+var_rs[i];
             if (sys==SYS_GLO&&code==1) var[nv]+=VAR_GLO_IFB;
+            if (opt->robust&&post==0) {
+                double sc=igg3_var_scale(res/sqrt(MAX(var[nv],1e-6)),2.5,5.0);
+                if (sc<=0.0) {
+                    exc[i]=1;
+                    rtk->ssat[sat-1].rejc[frq]++;
+                    continue;
+                }
+                var[nv]*=sc;
+            }
+            if (post>0&&code==0&&fabs(res)<=sqrt(var[nv])*THRES_REJECT) {
+                sat_qual_update_emp(&rtk->ssat[sat-1],res,sqrt(var[nv]));
+            }
 
             trace(3,"%s post=%2d sat=%2d %s%d res=%9.4f sig=%9.4f el=%4.1f\n",
                   str,post,sat,code?"P":"L",frq+1,res,sqrt(var[nv]),azel[1+i*2]*R2D);
@@ -1303,6 +1325,16 @@ extern void pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 
     /* satellite positions and clocks */
     satposs(obs[0].time,obs,n,nav,rtk->opt.sateph,rs,dts,var,svh);
+    for (i=0;i<n&&i<MAXOBS;i++) {
+        sat_qual_info_t sq;
+        int s=obs[i].sat;
+        if (s<=0||s>MAXSAT) continue;
+        sat_qual_classify(s,obs[0].time,nav,&sq);
+        rtk->ssat[s-1].ura_var=var[i];
+        rtk->ssat[s-1].hw_factor=(float)sq.hw_factor;
+        rtk->ssat[s-1].orb_class=(uint8_t)sq.orb_class;
+        rtk->ssat[s-1].clk_class=(uint8_t)sq.clk_class;
+    }
 
     /* exclude measurements of eclipsing satellite (block IIA) */
     if (rtk->opt.posopt[3]) {
@@ -1322,11 +1354,10 @@ extern void pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         matcpy(xp,rtk->x,rtk->nx,1);
         matcpy(Pp,rtk->P,rtk->nx,rtk->nx);
 
-        /* prefit residuals
-         * NOTE: use different limit for pre-fit residuals in first iteration
-         *       by using argument post = -1
+        /* prefit residuals: xp is reset to un-updated rtk->x on every retry,
+         * so always use pre-fit clock-offset tolerance (post = -1) before filter()
          */
-        if (!(nv=ppp_res(i==0?-1:0,obs,n,rs,dts,var,svh,dr,exc,nav,xp,rtk,v,H,R,azel))) {
+        if (!(nv=ppp_res(-1,obs,n,rs,dts,var,svh,dr,exc,nav,xp,rtk,v,H,R,azel))) {
             trace(2,"%s ppp (%d) no valid obs data\n",str,i+1);
             break;
         }

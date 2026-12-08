@@ -44,6 +44,9 @@ SOURCES += rtkcmn.c \
     download.c \
     ephemeris.c \
     gal_has.c \
+    obs_qc.c \
+    robust.c \
+    sat_qual.c \
     geoid.c \
     gis.c \
     ionex.c \

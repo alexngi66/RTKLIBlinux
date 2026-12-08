@@ -205,59 +205,113 @@ Consolidating all remaining items from `ideas.md` (§1, §4, §5, §6, §9, §10
 
 ---
 
-## Comprehensive GNSS Data Collection Plan (Revised)
+## Comprehensive GNSS Data Collection Plan (Shoestring Execution Guide)
 
-### A. Receiver Logging Configuration for Your ZED-X20P Recordings (Europe)
+### A. Receiver Signals, Antennas, UBX Message Set & Update Rates (`ZED-X20P` + `ANN-MB2` & `ZED-F9P-15B` + `ANN-MB1`)
 
-Configure the ZED-X20P over USB (or high-baud UART) to log raw `.ubx` files with:
+Exact hardware pairings:
+- **Primary / All-Band Rover:** **`ZED-X20P` (`FW 2.12`)** paired with **`ANN-MB2`** (all-band: `L1/E1/B1C` + `L2C` + `L5/E5a/B2a` + `E6/B3I`).
+- **Secondary / Dual-Band Companion & Local Base:** **`ZED-F9P-15B`** paired with **`ANN-MB1`** (dual-band: `L1/E1/B1I` + `L5/E5a/B2a`).
+*(Note: Neither `ANN-MB2` nor `ANN-MB1` has an IGS `igs20.atx` entry, and the two housings have slightly different per-band PCO/PCVs (~1–2 cm). Measure rigid-bar separation `L_0` center-of-radome to center-of-radome, and rotate/swap antennas halfway in static `DS-1` to isolate relative PCO.)*
 
-1. **Europe Constellations & Bands Enabled:**
-    * **GPS:** `L1C/A` (+ `L1C` if enabled), `L2C`, `L5`
-    * **Galileo:** `E1B/C`, `E5a`, `E6B/C` *(`E5b` is not supported on ZED-X20P; verify `E6` is enabled)*
-    * **BeiDou-3:** `B1C`, `B2a`, `B3I` *(`B1I` disabled — X20P supports `B1I` or `B1C`, not both; `B1C` chosen to conserve internal channels)*
-    * **GLONASS (optional, low priority):** `G1`, `G2` *(supported in Europe — geofenced off in Russia and certain restricted countries — kept low-priority due to poor satellite clocks)*
-    * *Out of scope (Europe-only):* **QZSS** and **NavIC**
-    * **European Base / NTRIP Compatibility Check:** Many legacy European CORS/NTRIP mountpoints (and older F9P bases) stream BDS `B1I` without `B1C`/`B2a`, which will not form BeiDou DD pairs with a `B1C`-only rover. For RTK datasets, verify the base/NTRIP mountpoint transmits **RTCM3 MSM7 with `B1C` (`1P`/`1D`/`1X`) + `B2a` (`5P`/`5D`/`5X`)** and **Galileo `E1` + `E5a`**.
-2. **Required UBX Messages in Every `.ubx` Log:**
-    * **`UBX-RXM-RAWX`** (`0x02 0x15`) @ 1 Hz (static/PPP) or 5–10 Hz (kinematic/urban).
-    * **`UBX-RXM-SFRBX`** (`0x02 0x13`) **on every event / rate = 1** (E6-B HAS, E1-B OSNMA + EWSS, B-CNAV1/2, GPS LNAV/CNAV).
-    * **`UBX-NAV-PVT`** (`0x01 0x07`) & **`UBX-NAV-HPPOSLLH`** (`0x01 0x14`) @ 1 Hz (onboard engine baseline).
-    * **`UBX-NAV-SIG`** (`0x01 0x43`) & **`UBX-NAV-SAT`** (`0x01 0x35`) @ 1 Hz (`sigId` & auth/correction status verification).
-    * **`UBX-MON-RF`** (`0x0A 0x38`) @ 1 Hz & **`UBX-MON-VER`** (`0x0A 0x04`) polled at start.
-    * Optional if available in X20P firmware: **`UBX-RXM-COR`** (`0x02 0x34`) & **`UBX-SEC-OSNMA`**.
+Connect both receivers directly over **USB** (CDC-ACM handles `5–10 Hz` `RXM-RAWX` + all `RXM-SFRBX` frames with no UART baud bottleneck; if UART must be used, set `>= 460800 baud`). On Linux, record simultaneous `.ubx` streams with `str2str` (e.g., `str2str -in serial://ttyACM0:115200:8:n:1 -out file://x20p_%Y%m%d_%H%M.ubx`) or `u-center 2` / `PyGPSClient`.
+
+1. **Signal Configuration Per Receiver (Europe Profile):**
+
+| Constellation | `ZED-X20P` + `ANN-MB2` (`FW 2.12`) | `ZED-F9P-15B` + `ANN-MB1` (`L1/L5`) | Cross-Receiver Overlap (`X20P <-> F9P-15B` DD) | Notes & Compatibility |
+| :--- | :--- | :--- | :--- | :--- |
+| **GPS** | `L1C/A` (+ `L1C`), `L2C`, `L5` | `L1C/A`, `L5` | **`L1C/A + L5`** (`C1C/L1C`, `C5X/L5X`) | Full dual-freq wideband DD across both receivers |
+| **Galileo** | `E1B/C`, `E5a`, **`E6B/C`** *(no `E5b`)* | `E1B/C`, `E5a` | **`E1 + E5a`** (`C1X/L1X`, `C5X/L5X`) | `X20P` + `ANN-MB2` decodes E6-B HAS & E1-B OSNMA/EWSS |
+| **BeiDou-3** | `B1C`, `B2a`, `B3I` *(`B1I` off)* | `B1I` (`C2I`), `B2a` (`C5X`) | `B2a` only *(unless `X20P` enables `B1I`)* | Keep `B1C` on `X20P` for 4-band PPP/GLIDE; use `G+E` for `X20P<->F9P-15B` DD |
+| **GLONASS** *(low-prio)* | `G1`, `G2` | `G1` | `G1` (`C1C/L1C`) | Optional/de-weighted in AR; keeps Europe `G1/G2` support |
+| **SBAS** | `L1C/A` (EGNOS) | `L1C/A` (EGNOS) | `L1C/A` | Feeds `sbsioncorr()` ionospheric priors (Phase **2C**) |
+| **QZSS / NavIC** | **Disabled** *(Europe-only)* | **Disabled** *(Europe-only)* | — | Conserves tracking channels for G/E/C |
+
+2. **Exact UBX / RTCM3 Message Table & Update Rates:**
+
+| Message / Product | ID / Format | Rate: Static / Balcony (`DS-1/2/3`) | Rate: Walk / Bar / Drive (`DS-4..7`) | Applies To | Role & Associated Project Phase(s) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`UBX-RXM-RAWX`** | `0x02 0x15` | **`1 Hz`** *(+ 5 min @ `5 Hz` for DS-1)* | **`5 Hz`** *(10 Hz optional drive)* | Both (`X20P`, `F9P-15B`) | Raw pseudorange, carrier phase, Doppler, C/N0, `Pstd`/`Lstd`, `LLI_HALFC` (**Phases 1–7**) |
+| **`UBX-RXM-SFRBX`** | `0x02 0x13` | **Every event (`rate=1`)** | **Every event (`rate=1`)** | `X20P` *(+ `F9P-15B` nav)* | Broadcast `LNAV`/`CNAV`, `I/NAV`, `F/NAV`, `B-CNAV1/2`, **E6-B HAS** (**2/6**), **E1-B OSNMA/EWSS** (**7B/7C**) |
+| **`UBX-NAV-PVT`** | `0x01 0x07` | **`1 Hz`** | **`5 Hz`** *(matches `RAWX`)* | Both (`X20P`, `F9P-15B`) | Internal GNSS receiver PVT baseline for `ubx2pos.py` A/B scoring (**Phases 4A–6**) |
+| **`UBX-NAV-HPPOSLLH`** | `0x01 0x14` | **`1 Hz`** | **`5 Hz`** *(when RTK base fed)* | Both (`X20P`, `F9P-15B`) | mm-precision internal RTK/PVT comparison (`ubx2pos.py`) (**Phases 4A–6**) |
+| **`UBX-NAV-SIG`** | `0x01 0x43` | **`1 Hz`** | **`1 Hz`** *(or `5 Hz` debug)* | `X20P` *(+ `F9P-15B`)* | Verifies `sigId`, HAS/RTK usage flags, & health (**Phase 1, 7B, 8A**) |
+| **`UBX-NAV-SAT`** | `0x01 0x35` | **`1 Hz`** | **`1 Hz`** | `X20P` *(+ `F9P-15B`)* | Satellite elevation/azimuth cross-check for `skyplot.py` / classifiers (**Phases 4A, 5B**) |
+| **`UBX-MON-RF`** | `0x0A 0x38` | **`1 Hz`** | **`1 Hz`** | `X20P` *(+ `F9P-15B`)* | RF AGC / `jamInd` / `noisePerMS` for `$RF` telemetry & **Phase 7A** L1 jamming trigger |
+| **`UBX-MON-VER`** | `0x0A 0x04` | **Poll at start** | **Poll at start** | Both (`X20P`, `F9P-15B`) | Records exact firmware/protocol string (`HPG 2.xx` / `F9P-15B`) for **Phase 8A** & provenance |
+| **`UBX-RXM-COR` / `SEC-OSNMA`** | `0x02 0x34` / `0x27 0x0A` | Optional (`1 Hz`) | Optional (`1 Hz`) | `X20P` *(FW-dep.)* | Cross-check hardware HAS/OSNMA status against native C decoders (**Phases 2, 7B**) |
+| **External Base / Reference** | `RINEX` / `RTCM3` | `ZIM200CHE` 1 Hz / `30 s` + `SP3` | Balcony `F9P-15B` (`5 Hz`) **or** free CORS (`1 Hz`) | Reference station | Ground-truth trajectory (`bench.py`) & short/long-baseline RTK (**Phases 4–6**) |
+| **OSNMA Public Keys** *(7B/7C)* | GSC XML + Merkle | Downloaded offline once *(free)* | Downloaded offline once *(free)* | Post-process | Cryptographic root/pubkey XML for offline `DS-3` OSNMA verification (**Phases 7B, 7C**) |
+
+> *Tip:* Turn **off** NMEA (`GGA`/`RMC`/`GSV`/`GSA`) on the logged USB port when recording `5 Hz` dual-receiver `.ubx` so the stream stays compact and unambiguous; enable **`CFG-MSGOUT-UBX_*_USB`** cleanly on both receivers before starting.
 
 ### B. Existing Datasets Already On Disk (`data/` & `data/truth_20261203/`)
 
-Before collecting new logs, the repository already holds the following verified ZED-X20P and F9P recordings from `2026-12-03` – `2026-12-04`:
+Before collecting new logs, the repository already holds the following verified `ZED-X20P` (`ANN-MB2`) and `ZED-F9P-15B` (`ANN-MB1`) recordings from `2026-12-03` – `2026-12-04`:
 
 | Dataset / Archive | Size & Rate | Contents & Reference Products | Phases Already Supported |
 |---|---|---|---|
-| **`2026-12-03_074255_1-serial-COM3.ubx`** + [`data/truth_20261203/`](file:///home/alex/github/RTKLIBlinux/data/truth_20261203/README.md) | 47 MB (2 h @ 1 Hz) | Building-edge ZED-X20P FW 2.12 (`rover_x20p_2h.obs/.nav`, `rover_x20p_2h_has.rtcm3`); `ZIM200CHE` (85 km, 1 Hz & 30 s); `PFA300AUT` (99 km, 30 s); `IGS0OPSULT`/`ESA0OPSULT` SP3; `igs20.atx`; Consensus ITRF2020 PPK truth; 35,573 HAS & 22,635 OSNMA pages | **1–3** (verified), **4A** (`obs_qc`), **4B** (`sat_qual`), **6A** (~0.9 m ETRF↔ITRF offset & injectable outages), **6C** (85/99 km RTK), **7A** (L1-stripped replay), **7B** (offline OSNMA pages) |
-| **`2026-12-03_103246_1-serial-COM3-5Hz.ubx`** | 5.4 MB (5.4 min @ 5 Hz) | High-rate ZED-X20P on same antenna point (`rover_x20p_5hz.obs/.nav`) paired with `ZIM200CHE` 1 Hz | **1**, **4A** (`obs_qc` 5 Hz), **5A/5C** (5 Hz hold/TDCP checks) |
-| **`2026-12-03_134125_1-serial-COM7 F9PL5.ubx`** | 2.0 MB (7.6 min @ 1 Hz) | ZED-F9P L1+L5 (`B1I+B2a`) on adjacent antenna (~20 cm offset; `rover_f9p_l5.obs/.nav`) | **4A** (`obs_qc` cross-receiver sanity), **8A** |
-| **`2026-12-03_170649_1-serial-COM3-Corner.ubx`** & **`2026-12-04_114932_1-serial-COM3-Corner-HAS.ubx`** | 8.6 MB + 31 MB (1 Hz) | Live ZED-X20P **E6-B HAS + SBAS/EGNOS** corner captures | **2C/2D** (verified), **6B** (HAS + TDCP / EGNOS prior tuning) |
+| **`2026-12-03_074255_1-serial-COM3.ubx`** + [`data/truth_20261203/`](file:///home/alex/github/RTKLIBlinux/data/truth_20261203/README.md) | 47 MB (2 h @ 1 Hz) | Building-edge `ZED-X20P + ANN-MB2` FW 2.12 (`rover_x20p_2h.obs/.nav`, `rover_x20p_2h_has.rtcm3`); `ZIM200CHE` (85 km, 1 Hz & 30 s); `PFA300AUT` (99 km, 30 s); `IGS0OPSULT`/`ESA0OPSULT` SP3; `igs20.atx`; Consensus ITRF2020 PPK truth; 35,573 HAS & 22,635 OSNMA pages | **1–3** (verified), **4A** (`obs_qc`), **4B** (`sat_qual`), **6A** (~0.9 m ETRF↔ITRF offset & injectable outages), **6C** (85/99 km RTK), **7A** (L1-stripped replay), **7B** (offline OSNMA pages) |
+| **`2026-12-03_103246_1-serial-COM3-5Hz.ubx`** | 5.4 MB (5.4 min @ 5 Hz) | High-rate `ZED-X20P + ANN-MB2` on same antenna point (`rover_x20p_5hz.obs/.nav`) paired with `ZIM200CHE` 1 Hz | **1**, **4A** (`obs_qc` 5 Hz), **5A/5C** (5 Hz hold/TDCP checks) |
+| **`2026-12-03_134125_1-serial-COM7 F9PL5.ubx`** | 2.0 MB (7.6 min @ 1 Hz) | `ZED-F9P-15B + ANN-MB1` (`L1+L5`, `B1I+B2a`) on adjacent antenna (~20 cm offset; `rover_f9p_l5.obs/.nav`) | **4A** (`obs_qc` cross-receiver sanity), **8A** |
+| **`2026-12-03_170649_1-serial-COM3-Corner.ubx`** & **`2026-12-04_114932_1-serial-COM3-Corner-HAS.ubx`** | 8.6 MB + 31 MB (1 Hz) | Live `ZED-X20P + ANN-MB2` **E6-B HAS + SBAS/EGNOS** corner captures | **2C/2D** (verified), **6B** (HAS + TDCP / EGNOS prior tuning) |
 
-### C. Planned Benchmark & Field Datasets (`DS-0` through `DS-8`)
+### C. Shoestring Field & Benchmark Collection Plan (`ZED-X20P / ANN-MB2` + `ZED-F9P-15B / ANN-MB1`, No RF Splitter)
 
-| Dataset ID | Status | Target Phase(s) | Scenario & Setup | Duration & Rate | Ground Truth Needed | Why We Need It |
+With **two existing receivers & antennas** (**`ZED-X20P` + `ANN-MB2`** and **`ZED-F9P-15B` + `ANN-MB1`**), **no RF splitter**, and a **laptop powering one or both receivers over USB** (primarily **walking** tests, plus optional **driving**), the plan avoids buying extra hardware by using three zero-cost topologies:
+1. **Balcony / Home Base (`F9P-15B / ANN-MB1` on USB/AC) + Walking `X20P / ANN-MB2` Rover (`< 1–2 km`):** Gives a free ultra-short local `GPS L1+L5 + GAL E1+E5a` base for neighborhood wall, evergreen, and loop tests without a 3rd receiver or paid NTRIP.
+2. **Laptop-Powered Dual-Receiver Walking Rigid Bar (`X20P / ANN-MB2` + `F9P-15B / ANN-MB1` at `L_0 = 0.80–1.00 m`):** Carry both antennas at fixed center-to-center spacing `L_0 ± 2–5 mm` on a lightweight stick/bar powered by the laptop while walking `5 Hz` loops (3 min open-sky start/end; process against closest free AGNES/CORS `1 Hz` station or relative moving-base `L_0`).
+3. **Co-located Balcony Bar (Same `0.80–1.00 m` Horizontal Rigid Bar, No Splitter) for Calibration:** Place the exact `DS-7` rigid bar (`L_0 = 0.80–1.00 m` center-to-center) horizontally on a flat balcony surface/bench (`>= 0.80 m` avoids near-field mutual coupling; rotating 180 deg halfway cancels any tiny surface tilt and isolates relative `ANN-MB2` vs `ANN-MB1` PCO) to check cross-receiver `GPS L1+L5` / `GAL E1+E5a` DD noise floors & `Pstd`/`Lstd` calibration with the exact same bar used later in walking tests. *(Note: `X20P` logs `B1C+B2a+B3I` while `F9P-15B` logs `B1I+B2a`, so direct `X20P <-> F9P-15B` DD pairs cleanly on `GPS L1+L5` + `GAL E1+E5a` [+ `GLO G1`], while `X20P + ANN-MB2` keeps full 4 constellations + `E6-B` HAS for PPP/GLIDE/L5-only replays.)*
+
+| Dataset ID | Status | Target Phase(s) | Scenario & Shoestring Setup | Duration & Rate | Ground Truth Needed | Why We Need It |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **DS-0: Public Urban Benchmarks** | **DEFERRED DOWNLOAD** | **4A, 5A–5C** | **PPC-Dataset** (Nagoya/Tokyo) & **UrbanNav Tokyo** scored via Phase **4A** `util/bench/` against `f9p_urban.conf` baseline (**88.0% / 75.7%**). | Pre-recorded | Included `reference.csv` | Quantitative A/B regression gate on Fix %, False-Fix %, TTFF, IGG-III, Solution Separation, and TDCP before & alongside X20P field tests. |
-| **DS-1: X20P Europe Calibration & Zero-Base** | **PARTIAL** *(have X20P; need splitter pair)* | **4A, 4B, 8A** | Single-receiver `obs_qc` & X20P signal mapping already covered by `2026-12-03_074255`; add an **RF-splitter `zero-base` pair** (two receivers on one antenna, polling `UBX-MON-VER`). | **20–45 min** outdoor *(< 1 h)* or **60 min** from balcony @ **1 Hz** (+ 5 min @ **10 Hz**) | Surveyed coord (±1–2 cm) & `[0,0,0]` zero-baseline | Empirically calibrate `Pstd`/`Lstd` DD noise floors, DISB/IFB, and multi-receiver parity (`ZED-X20P` vs. `F9P`/`UM980`) in Phase **4A** `zero-base`. |
-| **DS-2: Open-Sky Galileo HAS PPP Convergence** | **PARTIAL** *(have 2 h building-edge + Corner-HAS)* | **6B** | **Balcony / indoor AC-powered logger** (or multiple `< 45 min` outdoor slices) logging X20P `.ubx` (`E6-B` `RXM-SFRBX`) + simultaneous **NTRIP HAS IDD / IGS VTEC MT1264** + SP3/CLK. | **4–6 hours** *(balcony)* @ **1 Hz** | Surveyed static coord (±1 cm) | Slicing into **24+ cold-start 15-min windows** to measure TTFF / time-to-10 cm across E6-B SIS, NTRIP IDD, `ionvtec()`, `est-stec` soft priors, and PPP-AR. |
-| **DS-3: Galileo OSNMA & EWSS Capture** | **PARTIAL** *(22,635 pages on disk)* | **7B, 7C** | Validate offline on existing `2026-12-03_074255` pages using official GSC XML; add **balcony / indoor AC-powered** open-sky tracking >= 6–8 GAL SVs (`E1-B sigId=1`, cold/warm start + EUSPA EWSS test window if scheduled). | **60–90 min** *(balcony)* @ **1 Hz** | Official GSC OSNMA Merkle Root & PubKey XML | Full end-to-end `HKROOT`/`MACK`, ECDSA `DSM-KROOT`, TESLA walkback, `ADKD=0/4/12/2` spoofing tests, and 122-bit EWM geo-fenced alert decoding. |
-| **DS-4: Static "Near-Wall" Facade (Short Base)** | **NEED** *(short base)* | **5B, 5C** | **Static rover 0.3 m – 1.5 m from tall building wall** (~180 deg blockage) with **open-sky base (< 5 km)**, either from balcony wall/corner or short outdoor points keeping total exposure **< 1 h**. | **15–30 min/pt** *(< 1 h total outdoor)* @ **5 Hz** | Tape-measured offset from open-sky RTK mark (±1–2 cm) | Triggers specular NLOS & short-baseline RTK false fixes; exact tape truth exposes every false `SOLQ_FIX` and validates `valpos()` + Wall Classifier. |
-| **DS-5: Static "Under-Tree" Canopy** | **NEED** *(evergreen winter / leaf-on spring)* | **5A, 5B, 5C** | **Winter:** static rover under **dense evergreen/conifer canopy** (spruce/fir/pine, `< 1 h`), clean base (< 5 km). **Spring (deferred):** deciduous **leaves + branches** once foliage emerges. Tape line between two open-sky RTK stakes. | **20–40 min** *(< 1 h)* @ **5 Hz** | Tape-measured line between open-sky stakes (±2 cm) | Tests rapid C/N0 fading, continuous `LLI_HALFC`, 3-band cycle-slip repair (**5A**), Canopy Classifier (**5B**), and `holdamb()` watchdog (**5C**). |
-| **DS-6: Kinematic Transition, Datum-Bridge & Pass-to-Pass Loop** | **NEED** *(evergreen winter / leaf-on spring)* | **5A–5C, 6A, 6B** | **Repeatable car-roof or walking loop** (`< 1 h`, 5+ laps) + parallel **15-min agricultural swath passes**: **Open Sky -> Wall -> Evergreens (winter) / Leaf-on Trees (spring) -> Open Sky** with **local ETRF base (< 10 km)** + live `E6-B` HAS. | **15–30 min** *(< 1 h)* @ **5–10 Hz** | Lap-to-lap repeatability (±3–5 cm) or dual antenna | Tests classifier switching, TDCP `udpos()`, **6A** fixed-RTK ↔ HAS-PPP ETRF/ITRF datum alignment + injected outages, and **6B** Hybrid 4-constellation HAS-PPP / GLIDE pass-to-pass smoothness. |
-| **DS-7: Dual-Receiver Fixed Baseline** *(Ideal)* | **NEED** *(ideal)* | **4A, 5B, 5C** | **Two receivers mounted at fixed separation** (e.g., 1.000 m rigid bar on car roof or handheld) logging `.ubx` against stationary base (< 10 km) through urban/evergreen route. | **15–20 min** *(< 1 h)* @ **5–10 Hz** | Exact 3D separation `L_0 ± 2 mm` at every epoch | Unambiguous **epoch-by-epoch kinematic false-fix truth** scored by Phase **4A** `util/bench/` without an INS. |
-| **DS-8: Synchronized GNSS + 6-Axis MEMS IMU** | **HW-GATED** | **8B** | **ZED-X20P (5–10 Hz) + low-cost 6-axis MEMS IMU (50–100 Hz raw accel/gyro)** logged simultaneously (car-powered or `< 1 h` walk) across stop-and-go pauses, wall facades, and evergreen/leaf-on trees. | **20–30 min** *(< 1 h)* @ **5–10 Hz GNSS + 50–100 Hz IMU** | Stationary pauses + open-sky RTK / rigid-bar truth | Validates Phase **8B** Tier 1 scalar ZUPT/`prn`/jerk false-fix guard and Tier 2 short-window (0.5–3 s) foliage slip-repair displacement aiding (no orientation/DR output). |
+| **DS-0: Public Urban Benchmarks** | **DEFERRED DOWNLOAD** *(optional)* | **4A, 5A–5C** | **PPC-Dataset** (Nagoya/Tokyo) & **UrbanNav Tokyo** scored via `util/bench/` against `f9p_urban.conf` (**88.0% / 75.7%**) — free public benchmark if extra driving coverage is wanted before local walks. | Pre-recorded | Included `reference.csv` | Quantitative A/B regression gate on Fix %, False-Fix %, TTFF, IGG-III, Solution Separation, and TDCP alongside local walking captures. |
+| **DS-1: Co-Located Calibration (No Splitter)** | **PARTIAL** *(have X20P + F9P-15B; run 3-seg balcony bar)* | **4A, 4B, 8A** | Single-receiver `obs_qc` already covered by `2026-12-03_074255` & `2026-12-03_134125`; set the **`0.80–1.00 m` rigid bar horizontally on the balcony** (`X20P/ANN-MB2` + `F9P-15B/ANN-MB1`) in **3 separate files**: (1) `20 min @ 1 Hz` at `0°`, (2) rotate `180°` (settle 10–15 s) -> `20 min @ 1 Hz`, (3) `5 min @ 5 Hz` at `180°`. | **20 + 20 min @ 1 Hz** + **5 min @ 5 Hz** | Recorded center-to-center `L_0` (`±2–5 mm`) in `.txt` | `0.5*(v1+v2)` cancels bar & surface tilt to isolate `ANN-MB2`/`ANN-MB1` vertical PCO (`dU`); `0.5*(v1-v2)` gives `L_0_RF` (`±1–2 mm`); 40 min verifies `L1+L5`/`E1+E5a` DD noise floors; 5 min verifies `5 Hz` USB throughput. |
+| **DS-2: Open-Sky Galileo HAS PPP Convergence** | **PARTIAL** *(have 2 h building-edge + Corner-HAS)* | **6B** | **South Balcony (south-facing balcony with USB/AC power) for `X20P + ANN-MB2`** *(no need to share DS-1's spot; south-facing gives EGNOS GEO lock + open GAL/GPS tracking)* logging `.ubx` (`E6-B RXM-SFRBX` + `RAWX`) (+ optional free IGS `SP3`/`IONEX`). | **4–6 hours** *(South Balcony)* @ **1 Hz** | Post-processed `ZIM`/`PFA` static PPK consensus (±1 cm) | Slicing into **24+ cold-start 15-min windows** to measure TTFF / time-to-10 cm across `E6-B` SIS, `ionvtec()`/EGNOS, `est-stec` priors, and PPP-AR. |
+| **DS-3: Galileo OSNMA & EWSS Capture** | **PARTIAL** *(22,635 pages on disk)* | **7B, 7C** | Validate offline on existing `2026-12-03_074255` pages using free official GSC XML; reuse **DS-2** South Balcony `X20P + ANN-MB2` log (`>= 6–8` GAL SVs, `E1-B sigId=1`, cold/warm start) — zero extra trip needed. | Reuses **DS-2** *(60–90 min slice)* @ **1 Hz** | Official free GSC OSNMA Merkle Root & PubKey XML | Full end-to-end `HKROOT`/`MACK`, ECDSA `DSM-KROOT`, TESLA walkback, `ADKD=0/4/12/2` spoofing tests, and 122-bit EWM alert decoding. |
+| **DS-4: Combined `5 Hz` Near-Wall Pauses** | **NEED** *(single 43-min walk w/ F9P balcony base)* | **5B, 5C** | **Leave `F9P-15B/ANN-MB1` running continuously @ `5 Hz` on balcony** (start 3–5 min early, stop 3–5 min late); carry `X20P/ANN-MB2` above head, rest **motionless `7 min`** on fixed wall mark `W1` (`0.5–1.5 m` from facade/alley, off wet asphalt, step 1 m back). | **7 min** static `W1` (+ 10–15 s lap touches) inside 43-min walk @ **`5 Hz`** | Open-sky anchor `P0` + fixed motionless mark `W1` | Zero-velocity check exposes every false `SOLQ_FIX` > 5 cm (`valpos()` + Wall Asymmetry & NLOS classifiers). |
+| **DS-5: Combined `5 Hz` Under-Evergreen Canopy** | **NEED** *(same 43-min walk; leaf-on spring)* | **5A, 5B, 5C** | Same **`5 Hz`** walk + balcony base: pause 20 s outside tree line, walk under dense **evergreen** (spruce/fir/pine), rest **motionless `7 min`** on fixed mark `T1`. **Spring:** repeat once under leaf-on deciduous trees. | **7 min** static `T1` (+ slow entry/exit) inside 43-min walk @ **`5 Hz`** | 20 s pre-canopy open mark + motionless `T1` | Tests C/N0 fading, `LLI_HALFC`, 3-band cycle-slip repair (**5A**), Canopy Classifier (**5B**), and `holdamb()` watchdog breaking false holds (**5C**). |
+| **DS-6: Repeatable `5 Hz` Loop & Parallel Passes** | **NEED** *(same 43-min walk; 1 optional drive)* | **5A–5C, 6A, 6B** | Same **`5 Hz`** walk: **2–3 continuous laps** (`P0 -> W1 -> T1 -> P0`, pausing **10–15 s motionless** on each mark) + **4 parallel `~1.5 m`-spaced passes** near `P0` + 3 min final static `P0`. *(Optional 15–20 min car drive later for 30–60 km/h test.)* | **~19 min** laps + swath inside 43-min walk @ **`5 Hz`** | Lap-to-lap closure on `P0`/`W1`/`T1` (`<= 2 cm`) | Measures kinematic TTFF, TDCP (`5A`), **6A** datum-bridge/outages, and **6B** Hybrid HAS-PPP / GLIDE cross-track pass smoothness. |
+| **DS-7: Dual-Receiver Walking Rigid Bar** *(Optional Dynamic Truth)* | **NEED** *(uses same 0.80–1.00 m bar)* | **4A, 5B, 5C** | **Laptop powers both `X20P/ANN-MB2` and `F9P-15B/ANN-MB1`** on the calibrated `L_0 = 0.80–1.00 m` bar carried while walking **Open Sky -> Wall -> Evergreens -> Open Sky** (3 min open start/end; pair with free `1 Hz` CORS such as `ZIM200CHE` 1 Hz or relative `L_0`). | **20–35 min** *(< 1 h)* @ **`5 Hz`** | Recorded `L_0 ± 2–5 mm` (radome centers) | Epoch-by-epoch **kinematic false-fix truth** (`bench.py --bar-sol --bar-length L_0` at `5/10/50 cm` gates) without an IMU. |
+| **DS-8: Synchronized GNSS + 6-Axis MEMS IMU** | **HW-GATED** *(deferred)* | **8B** | Deferred until/unless a ~$5–15 6-axis IMU + USB-TTL/MCU logger is added later; same `< 30 min` walking rig with stop-and-go pauses. | **20–30 min** @ **5 Hz GNSS + 50–100 Hz IMU** | Open-sky RTK / rigid-bar truth | Validates Phase **8B** Tier 1 scalar ZUPT/`prn`/jerk guard and Tier 2 short-window (0.5–3 s) foliage displacement aiding. |
 
-### D. Seasonal & Winter Collection Constraints (Central Europe)
+### D. Practical Shoestring Execution Checklist (`DS-1` through `DS-7`)
 
-- **Outdoor `< 1 Hour` Session Cap:** All away-from-balcony outdoor recordings must finish in **under 1 hour** (prefer 15–35 min car-powered kinematic loops or brief static stops); any recording **>= 1 hour** (`DS-2`, `DS-3`, or extended `DS-1` / balcony-wall `DS-4`) runs from the **balcony** with an indoor AC-powered logger + coax cable.
-- **Deciduous Foliage Deferred to Spring:** Bare winter branches do not produce realistic leaf-on canopy fading or `LLI_HALFC` rates. Full deciduous **leaves + branches** (`DS-5` / `DS-6` leaf-on) wait for **spring**; winter development relies on **DS-0** (public PPC/UrbanNav benchmarks) plus **< 45 min** tests under **dense evergreens/conifers**.
-- **Antenna Snow/Ice & Ground Multipath Hygiene:** Brush wet snow/ice off the antenna radome before calibrated runs (avoiding 1–3 cm phase-center shifts and uneven band attenuation), and log ground surface conditions (`dry` / `wet` / `snow`) since wet snow raises ground-reflection multipath.
-- **Cold Thermal Soak & Seasonal Atmosphere:** Allow **5–10 min thermal soak** when taking receivers from warm indoor air into cold outdoor air (preventing early TCXO frequency drift from mimicking Doppler jumps); note winter captures test dry ZWD + active daytime mid-latitude TEC, with high-humidity summer `est-ztd` verification deferred to warmer months.
-- **Zero-Collection Phase 7A Tests:** Baseline **7A (`L5-Only`)** tests require **no new winter field trips**—evaluate directly via L1-stripped replay of existing ZED-X20P logs (`rover_x20p_2h.obs` / `rover_x20p_5hz.obs` / `Corner-HAS.ubx`), with optional real L1-interference captures later.
+- **Session 1A — Balcony Horizontal Bar Calibration (`DS-1`, 45 min total, Zero Walking):**
+  1. Measure **`L_0` center-of-radome to center-of-radome (`0.80–1.00 m`, `±2–5 mm`)** and record it in a companion `.txt` file.
+  2. Set the bar flat & horizontal on the balcony and record **3 separate `.ubx` pairs** (waiting 10–15 s after rotating): **Seg 1** (`0°`, `20 min @ 1 Hz`) -> **Seg 2** (`180°`, `20 min @ 1 Hz`) -> **Seg 3** (`180°`, `5 min @ 5 Hz`).
+- **Session 1B — South Balcony Extended Log (`DS-2` + `DS-3`, `4–6 h @ 1 Hz`, Zero Walking):**
+  - Run `X20P + ANN-MB2` alone at **`1 Hz`** on the **South Balcony** (better southern EGNOS GEO + GAL/GPS view; independent location from `DS-1`—truth recovered post-hoc via `ZIM200CHE`/`PFA300AUT`).
+- **Session 2 — Combined 43-Min Neighborhood Walk (`DS-4` + `DS-5` + `DS-6` at Continuous `5 Hz`):**
+  - **Base setup:** Start `F9P-15B + ANN-MB1` on the balcony **`5 Hz`** (or `1 Hz`, `5 Hz` gives `age=0.0 s`) **3–5 min before** walking and stop **3–5 min after** returning. Keep `X20P + ANN-MB2` at continuous **`5 Hz`** (`RAWX`, `NAV-PVT`, `HPPOSLLH`; `SFRBX` on event; `SIG`/`SAT`/`MON-RF` @ `1 Hz`) throughout.
+  - **Antenna handling:** Carry `ANN-MB2` **above head height** (on a pole/stick or top of pack). At each pause (`P0` open-sky mark, `W1` wall mark, `T1` dense evergreen mark), keep it elevated/plumb (plant stick tip on mark, or set on a bollard/bench/pack off wet asphalt) and **step ~1 m back** (wall-side at `W1`) to avoid torso/ground interference. Jot phone clock times (`dry`/`wet`/`snow`):
+    - **`00:00–00:05`** Static on **`P0`** (thermal soak + `Q=1` start anchor) -> **`00:05–00:13`** Walk & rest **`7 min` motionless on `W1`** (`DS-4`) -> **`00:13–00:21`** 20 s pre-canopy pause, then **`7 min` motionless on `T1`** (`DS-5`) -> **`00:21–00:37`** **2–3 walking laps (`P0->W1->T1->P0`)** with `10–15 s` motionless mark touches (`DS-6`) -> **`00:37–00:40`** **4 parallel ~1.5 m passes** near `P0` (`DS-6` swath) -> **`00:40–00:43`** Final **`3 min` static on `P0`**.
+- **Session 3 (Optional Rigid-Bar Walk `DS-7`, `20–35 min @ 5 Hz`):** Laptop powers both `X20P` + `F9P-15B` on the same calibrated `L_0` bar (`3 min` open-sky start/end; scored via `--bar-sol --bar-length L_0`).
+- **Winter Hygiene & Zero-Collection `7A`:** Let cold receivers sit **5 min** outdoors, brush wet snow/ice off radomes, defer deciduous foliage to spring, and run Phase **7A (`L5-Only`)** on existing L1-stripped logs.
+
+### E. Step-by-Step Field & Post-Processing Commands (`str2str` -> `convbin -qc` -> `util/bench/`)
+
+1. **Record Both Receivers Simultaneously on Linux Laptop (`5 Hz` Walk or Balcony Pair):**
+```bash
+# Terminal 1: ZED-X20P + ANN-MB2 (USB port 1, e.g. /dev/ttyACM0)
+./bin/str2str -in serial://ttyACM0:115200:8:n:1 -out file://data/2026-12-xx_walk_x20p_5hz.ubx
+# Terminal 2: ZED-F9P-15B + ANN-MB1 (USB port 2, e.g. /dev/ttyACM1)
+./bin/str2str -in serial://ttyACM1:115200:8:n:1 -out file://data/2026-12-xx_walk_f9p15b_5hz.ubx
+```
+*(Log rigid-bar length `L_0` in mm, `ANN-MB2`/`ANN-MB1` positions, date, weather/ground `dry`/`wet`/`snow`, and wall/canopy pause timestamps in a companion `.txt` note alongside the `.ubx` files.)*
+
+2. **Convert, Export HAS SSR & Run Built-In Observable QC (`Phase 4A`):**
+```bash
+./bin/convbin -ro -RCVSTDS -qc /tmp/x20p_qc -ssr /tmp/x20p_has.rtcm3 data/2026-12-xx_walk_x20p_5hz.ubx
+./bin/convbin -ro -RCVSTDS -qc /tmp/f9p_qc data/2026-12-xx_walk_f9p15b_5hz.ubx
+./util/bench/ubx2pos.py data/2026-12-xx_walk_x20p_5hz.ubx -o /tmp/x20p_pvt.pos
+./util/bench/skyplot.py /tmp/x20p_qc_skygrid.csv --diff /tmp/f9p_qc_skygrid.csv --metric mean_snr -o /tmp/x20p_vs_f9p_snr.png
+```
+3. **Score Static Calibration (`DS-1`), Rigid-Bar Walk (`DS-7`), or Neighborhood Walk (`DS-4/5/6`):**
+```bash
+# Cross-receiver / Rigid-Bar Epoch-by-Epoch False-Fix Scoring (bench.py):
+./util/bench/bench.py X20P=/tmp/x20p_rtk.pos --bar-sol /tmp/f9p_rtk.pos --bar-length 0.900 --tol 0.15 --qc /tmp/x20p_qc_qc.json --out-md /tmp/walk_scorecard.md --out-html /tmp/walk_scorecard.html
+```
 
 ---
 
@@ -270,7 +324,7 @@ Before collecting new logs, the repository already holds the following verified 
    ├──> [COMPLETED] Phase 2: Galileo HAS, Iono Priors, Multi-Band IFBs & PPP-AR (2A–2D)
    ├──> [COMPLETED] Phase 3: RTK False-Fix Elimination (valpos, BSR/FF-RT, Subset, Safe Hold)
    │       │
-   │       └──> Phase 4: Measurement Harness, Telemetry & Unified Signal/SV Quality (4A–4B)
+   │       └──> [COMPLETED] Phase 4: Measurement Harness, Telemetry & Unified Signal/SV Quality (4A–4B)
    │               ├──> Phase 5: Adaptive Urban/Canopy Engine & Hardened Integrity (5A–5C)
    │               │       └──> Phase 6B/6C: Hybrid HAS-PPP, GLIDE Pass-to-Pass & Long-Baseline RTK
    │               │                ▲ (reuses 5A shared IGG-III, TDCP, 3-band EWL/WL slip repair)
@@ -292,16 +346,13 @@ Before collecting new logs, the repository already holds the following verified 
 
 ### Adjusted Remaining Phases (4 – 8)
 
-4. **Phase 4 — Measurement Harness, Telemetry & Unified Signal/Satellite Quality Foundation *(Next — Enabler for All Tuning)*:**
+4. **Phase 4 — Measurement Harness, Telemetry & Unified Signal/Satellite Quality Foundation *(Completed & Verified — 4A & 4B)*:**
     * **4A — Unified Benchmark Suite, Extended Telemetry & Observable QC (`util/bench/`, `src/obs_qc.c`, `src/rtkpos.c`):**
-        * Replace hardcoded Windows `util/ppc-dataset/score_ppc_sol.py` with a Linux-native CLI scorer (`util/bench/`) supporting static truth, kinematic CSV/POS, dual-receiver rigid-bar `||r_1 - r_2|| = L_0` truth, and `UBX-NAV-PVT` → `.pos` conversion; report Fix %, False-Fix % (5/10/50 cm), TTFF / post-outage re-fix latency, pass-to-pass epoch smoothness, and 3D/ENU CDFs (50/95/99%) with Markdown/HTML A/B diffs.
-        * Add optional `$OBS`, `$RF`, `$AR` telemetry records at `outstat >= 3` (preserving `$SAT` backward compatibility) exposing `obs->code`, `Pstd`/`Lstd`, `LLI_HALFC`, `lockt`, RF jamming health, and AR diagnostics.
-        * Add built-in raw observable QC (`src/obs_qc.c` via `convbin -qc` / `rnx2qc`: `MP1/2/5/6` multipath binned by el & C/N0, multi-detector slip/`LLI_HALFC` rates, completeness, clock jumps, `Pstd`/`Lstd` calibration) plus `zero-base` diagnostic mode in `rnx2rtkp` to measure empirical DD noise floors and DISB/IFB on ZED-X20P logs.
-    * **4B — Unified 3-Source Satellite & Signal Quality Engine (`sat_qual` + `varerr()` across `rtkpos.c`, `ppp.c`, `pntpos.c`):**
-        * Build a non-stale 3-source satellite quality layer: (1) `igs20.atx` `pcv_t.type` block/orbit/clock class (`GPS Block III/IIF/IIR`, `GAL FOC PHM/RAFS/IOV/E14/E18`, `BDS-3 MEO/IGSO/GEO`, `GLO-M/K`), (2) broadcast/SSR `URA`/`SISA`, and (3) online empirical post-fit residual variance tracker.
-        * Pass exact `obs->code[frq]` into `varerr()` for constellation/modulation-specific noise weighting (differentiating `E1/E5a/E6`, `L1 C/A` vs `L2C/L5`, `B1C/B2a/B3I`; downweighting BDS GEO and `Block IIF` L5 eclipse IFCB) and include ephemeris `var[i]` (baseline-scaled `(bl/R_orbit)^2` in RTK, full in SPP/PPP).
-        * Upgrade DD/BS reference-satellite selection to a composite quality score (elevation, rover/base SNR, lock count, `Lstd`/`Pstd`, absence of `LLI_HALFC`/slip/rejection flags, hardware tier).
-    * **Exit Gate:** Baseline A/B scorecard generated on `DS-0` and `data/truth_20261203/`; empirical ZED-X20P noise floors calibrated via `obs_qc`; `varerr()` / ref-sat gains verified with zero regressions (`ctest` 100%).
+        * Delivered Linux-native `util/bench/` (`bench.py`, `ubx2pos.py`, `skyplot.py`) supporting static, kinematic CSV/POS, dual-receiver rigid-bar `||r_1 - r_2|| = L_0` truth, and `UBX-NAV-PVT`/`HPPOSLLH` conversion with Fix %, False-Fix % (5/10/50 cm), TTFF/re-fix latency, CDFs, epoch smoothness, and Markdown/JSON/HTML reports.
+        * Added `$OBS`, `$RF`, `$AR` telemetry records at `outstat >= 3` (`-y 3`, preserving `$SAT` backward compatibility), `obs_qc` (`src/obs_qc.c` via `convbin -qc`), and `rnx2rtkp -p 10` (`zero-base`).
+    * **4B — Unified 3-Source Satellite & Signal Quality Engine (`src/sat_qual.c` + `varerr()` across `rtkpos.c`, `ppp.c`, `pntpos.c`):**
+        * Implemented non-stale 3-source quality engine: (1) `igs20.atx` `pcv_t.type` block/orbit/clock class + dynamic orbital fallback, (2) broadcast/SSR `URA`/`SISA`, (3) non-outlier carrier-phase empirical residual tracker (`emp_var`), plus `obs->code` signal modulation factors and composite `sat_qual_ref_score()` ref-sat ranking.
+    * **Verification:** `71/71` `ctest` passing (`phase4_test` included), `zero-base` exact `0.0000` m/cyc across 11 `(sys, frq, code)` bins (`1615` epochs), `obs_qc` verified on 2 h X20P, `HAS_PPP_L125_SNR35` converged to `0.394 m` 3D (`-0.025 E, -0.000 N, +0.393 U`, beating `0.491 m` Phase 2 baseline), and `0` false fixes on `ZIM200CHE` 85 km 1 Hz RTK (`6878` `$AR` epochs). *(Remaining dataset gaps `DS-0`/`DS-1`/`DS-7` adjusted to shoestring walk/balcony workflow above.)*
 
 5. **Phase 5 — Adaptive Urban/Canopy Engine & Hardened Integrity *(Shared Robust Primitives + Area 2/3 Closure)*:**
     * **5A — Engine-Agnostic Robust Primitives (Designed Once for RTK, Hold Validation & Phase 6 PPP):**

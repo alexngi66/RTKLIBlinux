@@ -16,7 +16,7 @@ rtkrcv     : sbas.o stream.o rcvraw.o rtcm.o preceph.o options.o pntpos.o ppp.o 
 rtkrcv     : novatel.o ublox.o crescent.o skytraq.o javad.o nvs.o binex.o
 rtkrcv     : rt17.o ephemeris.o rinex.o ionex.o rtcm2.o rtcm3.o rtcm3e.o
 rtkrcv     : tides.o septentrio.o swiftnav.o unicore.o
-rtkrcv     : gal_has.o sofa.o
+rtkrcv     : gal_has.o sat_qual.o robust.o sofa.o
 
 
 rtkrcv.o   : ../rtkrcv.c
@@ -67,6 +67,10 @@ ublox.o    : $(SRC)/rcv/ublox.c
 	$(CC) -c $(CFLAGS) $(SRC)/rcv/ublox.c
 gal_has.o  : $(SRC)/gal_has.c
 	$(CC) -c $(CFLAGS) $(SRC)/gal_has.c
+sat_qual.o : $(SRC)/sat_qual.c
+	$(CC) -c $(CFLAGS) $(SRC)/sat_qual.c
+robust.o   : $(SRC)/robust.c
+	$(CC) -c $(CFLAGS) $(SRC)/robust.c
 swiftnav.o : $(SRC)/rcv/swiftnav.c
 	$(CC) -c $(CFLAGS) $(SRC)/rcv/swiftnav.c
 crescent.o : $(SRC)/rcv/crescent.c

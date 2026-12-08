@@ -73,7 +73,7 @@ static const char *help[]={
 " RTCM 3                 : Type 1002, 1004, 1005, 1006, 1010, 1012, 1019, 1020",
 "                          Type 1071-1127 (MSM except for compact msg)",
 " NovAtel OEMV/4,OEMStar : RANGECMPB, RANGEB, RAWEPHEMB, IONUTCB, RAWWASSFRAMEB",
-" u-blox LEA-4T/5T/6T/8/9: RXM-RAW, RXM-RAWX, RXM-SFRB",
+" u-blox F9/X20          : RXM-RAW, RXM-RAWX, RXM-SFRB",
 " Swift Piksi Multi      : ",
 " Hemisphere             : BIN76, BIN80, BIN94, BIN95, BIN96",
 " SkyTraq S1315F         : msg0xDD, msg0xE0, msg0xDC",
@@ -101,7 +101,7 @@ static const char *help[]={
 "                  rtcm2= RTCM 2",
 "                  rtcm3= RTCM 3",
 "                  nov  = NovAtel OEM/4/V/6/7,OEMStar",
-"                  ubx  = ublox LEA-4T/5T/6T/7T/M8T/F9",
+"                  ubx  = u-blox F9/X20",
 "                  sbp  = Swift Navigation SBP",
 "                  hemis= Hemisphere Eclipse/Crescent",
 "                  stq  = SkyTraq S1315F",
@@ -148,6 +148,7 @@ static const char *help[]={
 "     -i ifile     output RINEX INAV file",
 "     -s sfile     output SBAS message file",
 "     -ssr file    output decoded HAS RTCM3 SSR stream file",
+"     -qc prefix   output raw obs QC JSON/CSV/skygrid reports",
 "     -trace level output trace level [off]",
 "",
 " If any output file specified, default output files (<file>.obs,",
@@ -162,7 +163,7 @@ static const char *help[]={
 "     *.rtcm2       RTCM 2",
 "     *.rtcm3       RTCM 3",
 "     *.gps         NovAtel OEM4/V/6/7,OEMStar",
-"     *.ubx         u-blox LEA-4T/5T/6T/7T/M8T/F9",
+"     *.ubx         u-blox F9/X20",
 "     *.sbp         Swift Navigation SBP",
 "     *.bin         Hemisphere Eclipse/Crescent",
 "     *.stq         SkyTraq S1315F",
@@ -205,7 +206,7 @@ static int convbin(int format, rnxopt_t *opt, const char *ifile, char **file,
     for (p=ifile_;*p;p++) if (*p=='*') *p='0';
     
     def=!file[0]&&!file[1]&&!file[2]&&!file[3]&&!file[4]&&!file[5]&&!file[6]&&
-        !file[7]&&!file[8];
+        !file[7]&&!file[8]&&!opt->qcfile[0];
     
     for (i=0;i<NOUTFILE;i++) ofile[i]=ofile_[i];
     
@@ -322,6 +323,17 @@ static int convbin(int format, rnxopt_t *opt, const char *ifile, char **file,
         fprintf(stderr,"->rtcm3 ssr : %s\n",opt->ssrfile);
     }
     
+    if (opt->qcfile[0]) {
+        if (*dir) {
+            char tmp_qc[2048];
+            if ((p=strrchr(opt->qcfile,RTKLIB_FILEPATHSEP))) strcpy(work,p+1);
+            else strcpy(work,opt->qcfile);
+            snprintf(tmp_qc,sizeof(tmp_qc),"%s%c%s",dir,RTKLIB_FILEPATHSEP,work);
+            strncpy(opt->qcfile,tmp_qc,sizeof(opt->qcfile)-1);
+            opt->qcfile[sizeof(opt->qcfile)-1]='\0';
+        }
+        fprintf(stderr,"->obs qc    : %s_{qc.json,qc.csv,skygrid.csv}\n",opt->qcfile);
+    }
     if (!convrnx(format,opt,ifile,ofile)) {
         fprintf(stderr,"\n");
         return 0;
@@ -604,6 +616,10 @@ static int cmdopts(int argc, char **argv, rnxopt_t *opt, char **ifile,
         else if (!strcmp(argv[i],"-ssr")&&i+1<argc) {
             strncpy(opt->ssrfile,argv[++i],sizeof(opt->ssrfile)-1);
             opt->ssrfile[sizeof(opt->ssrfile)-1]='\0';
+        }
+        else if (!strcmp(argv[i],"-qc")&&i+1<argc) {
+            strncpy(opt->qcfile,argv[++i],sizeof(opt->qcfile)-1);
+            opt->qcfile[sizeof(opt->qcfile)-1]='\0';
         }
         else if (!strcmp(argv[i],"-trace" )&&i+1<argc) {
             *trace=atoi(argv[++i]);

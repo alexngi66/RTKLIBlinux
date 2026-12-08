@@ -27,7 +27,7 @@ all        : rnx2rtkp
 rnx2rtkp   : rnx2rtkp.o rtkcmn.o trace.o rinex.o rtkpos.o postpos.o solution.o
 rnx2rtkp   : lambda.o geoid.o sbas.o preceph.o pntpos.o ephemeris.o options.o
 rnx2rtkp   : ppp.o ppp_ar.o rtcm.o rtcm2.o rtcm3.o rtcm3e.o ionex.o tides.o
-rnx2rtkp   : sofa.o
+rnx2rtkp   : sofa.o sat_qual.o robust.o
 
 rnx2rtkp.o : ../rnx2rtkp.c
 	$(CC) -c $(CFLAGS) ../rnx2rtkp.c
@@ -75,6 +75,10 @@ tides.o    : $(SRC)/tides.c
 	$(CC) -c $(CFLAGS) $(SRC)/tides.c
 sofa.o     : $(SRC)/sofa.c
 	$(CC) -c $(CFLAGS) $(SRC)/sofa.c
+sat_qual.o : $(SRC)/sat_qual.c
+	$(CC) -c $(CFLAGS) $(SRC)/sat_qual.c
+robust.o   : $(SRC)/robust.c
+	$(CC) -c $(CFLAGS) $(SRC)/robust.c
 
 rnx2rtkp.o : $(SRC)/rtklib.h
 rtkcmn.o   : $(SRC)/rtklib.h

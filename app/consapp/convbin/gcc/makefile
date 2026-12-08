@@ -18,7 +18,7 @@ convbin    : convbin.o rtkcmn.o trace.o rinex.o sbas.o preceph.o rcvraw.o convrn
 convbin    : rtcm.o rtcm2.o rtcm3.o rtcm3e.o pntpos.o ephemeris.o ionex.o
 convbin    : novatel.o ublox.o crescent.o skytraq.o javad.o nvs.o
 convbin    : binex.o rt17.o septentrio.o swiftnav.o unicore.o
-convbin    : gal_has.o sofa.o
+convbin    : gal_has.o obs_qc.o sat_qual.o robust.o lambda.o sofa.o
 
 convbin.o  : ../convbin.c
 	$(CC) -c $(CFLAGS) ../convbin.c
@@ -56,6 +56,14 @@ ublox.o    : $(SRC)/rcv/ublox.c
 	$(CC) -c $(CFLAGS) $(SRC)/rcv/ublox.c
 gal_has.o  : $(SRC)/gal_has.c
 	$(CC) -c $(CFLAGS) $(SRC)/gal_has.c
+obs_qc.o   : $(SRC)/obs_qc.c
+	$(CC) -c $(CFLAGS) $(SRC)/obs_qc.c
+sat_qual.o : $(SRC)/sat_qual.c
+	$(CC) -c $(CFLAGS) $(SRC)/sat_qual.c
+robust.o   : $(SRC)/robust.c
+	$(CC) -c $(CFLAGS) $(SRC)/robust.c
+lambda.o   : $(SRC)/lambda.c
+	$(CC) -c $(CFLAGS) $(SRC)/lambda.c
 crescent.o : $(SRC)/rcv/crescent.c
 	$(CC) -c $(CFLAGS) $(SRC)/rcv/crescent.c
 skytraq.o  : $(SRC)/rcv/skytraq.c
