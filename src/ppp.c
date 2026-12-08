@@ -1216,6 +1216,12 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
             exc[i]=1;
             continue;
         }
+        if (opt->osnma_mode==2&&sys==SYS_GAL&&
+            (nav->osnma_auth[sat-1]==AUTH_FAILED||
+             nav->osnma_auth[sat-1]==AUTH_SPOOFED)) {
+            exc[i]=1;
+            continue;
+        }
         /* tropospheric and ionospheric model */
         if (!model_trop(obs[i].time,pos,azel+i*2,opt,x,dtdx,nav,&dtrp,&vart)||
             !model_iono(obs[i].time,pos,azel+i*2,opt,sat,x,nav,&dion,&vari)) {
@@ -1247,6 +1253,7 @@ static int ppp_res(int post, const obsd_t *obs, int n, const double *rs,
             dcb=bias=0.0;
             code=j%2; /* 0=phase, 1=code */
             frq=j/2;
+            if (opt->l5_only==1&&frq!=2) continue;
 
             if (opt->ionoopt==IONOOPT_IFLC) {
                 if ((y=code==0?Lc:Pc)==0.0) continue;

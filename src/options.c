@@ -63,10 +63,13 @@ static char snrmask_[NFREQ][1024];
 #define POSOPT  "0:llh,1:xyz,2:single,3:posfile,4:rinexhead,5:rtcm"
 #define TIDEOPT "0:off,1:solid,2:otl,3:solid+otl,4:spole,5:solid+spole,6:otl+spole,7:solid+otl+spole"
 #define PHWOPT  "0:off,1:on,2:precise"
+#define L5OPT   "0:off,1:on,2:auto"
+#define OSNMAOPT "0:off,1:log,2:strict"
 
 EXPORT opt_t sysopts[]={
     {"pos1-posmode",    3,  (void *)&prcopt_.mode,       MODOPT },
     {"pos1-frequency",  3,  (void *)&prcopt_.nf,         FRQOPT },
+    {"pos1-l5only",     3,  (void *)&prcopt_.l5_only,    L5OPT  },
     {"pos1-soltype",    3,  (void *)&prcopt_.soltype,    TYPOPT },
     {"pos1-elmask",     1,  (void *)&elmask_,            "deg"  },
     {"pos1-snrmask_r",  3,  (void *)&prcopt_.snrmask.ena[0],SWTOPT},
@@ -136,6 +139,7 @@ EXPORT opt_t sysopts[]={
     {"pos2-hybridppp",  3,  (void *)&prcopt_.hybrid_ppp, SWTOPT },
     {"pos2-glide",      3,  (void *)&prcopt_.glide_mode, SWTOPT },
     {"pos2-longbasear", 3,  (void *)&prcopt_.longbase_ar,SWTOPT },
+    {"pos2-osnma",      3,  (void *)&prcopt_.osnma_mode, OSNMAOPT},
     
     {"out-solformat",   3,  (void *)&solopt_.posf,       SOLOPT },
     {"out-outhead",     3,  (void *)&solopt_.outhead,    SWTOPT },

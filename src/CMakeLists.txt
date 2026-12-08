@@ -47,11 +47,13 @@ target_include_directories(rtklib
     PUBLIC ${PROJECT_SOURCE_DIR}/include
 )
 
+find_package(OpenSSL REQUIRED)
+
 if(WIN32)
-  target_link_libraries(rtklib wsock32 ws2_32)
+  target_link_libraries(rtklib wsock32 ws2_32 OpenSSL::Crypto)
   add_definitions(-DWIN_DLL)
 else()
-  target_link_libraries(rtklib m pthread)
+  target_link_libraries(rtklib m pthread OpenSSL::Crypto)
   add_definitions(-DDLL)
 endif()
 install(TARGETS rtklib RUNTIME DESTINATION lib)

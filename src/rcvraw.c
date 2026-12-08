@@ -1467,7 +1467,15 @@ extern int decode_gps_cnav(const uint8_t *buff, int sat, gtime_t time,
     if (mt==30) {
         if (eph&&eph->sat==sat) {
             tgd_i=getbits(buff,127,13);
-            if (tgd_i!=-4096) eph->tgd[0]=tgd_i*P2_35;
+            if (tgd_i!=-4096) eph->tgd[0]=tgd_i*P2_35; /* TGD */
+            tgd_i=getbits(buff,140,13);
+            if (tgd_i!=-4096) eph->tgd[1]=tgd_i*P2_35; /* ISC_L1CA */
+            tgd_i=getbits(buff,153,13);
+            if (tgd_i!=-4096) eph->tgd[2]=tgd_i*P2_35; /* ISC_L2C */
+            tgd_i=getbits(buff,166,13);
+            if (tgd_i!=-4096) eph->tgd[3]=tgd_i*P2_35; /* ISC_L5I5 */
+            tgd_i=getbits(buff,179,13);
+            if (tgd_i!=-4096) eph->tgd[4]=tgd_i*P2_35; /* ISC_L5Q5 */
         }
         if (ion) {
             ion[0]=getbits(buff,192,8)*P2_30;
@@ -1585,6 +1593,9 @@ extern int init_raw(raw_t *raw, int format)
     raw->osnma_frame_cnt=0;
     memset(&raw->rf_mon,0,sizeof(raw->rf_mon));
     memset(&raw->cor_stat,0,sizeof(raw->cor_stat));
+    raw->gal_osnma_ctx=NULL;
+    memset(&raw->gal_ewss,0,sizeof(raw->gal_ewss));
+    raw->gal_ewss_ctx=NULL;
     
     if (!(raw->obs.data =(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
         !(raw->obuf.data=(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
@@ -1660,6 +1671,10 @@ extern void free_raw(raw_t *raw)
     }
     gal_has_free(raw->gal_has_ctx);
     raw->gal_has_ctx=NULL;
+    gal_osnma_free(raw->gal_osnma_ctx);
+    raw->gal_osnma_ctx=NULL;
+    gal_ewss_free(raw->gal_ewss_ctx);
+    raw->gal_ewss_ctx=NULL;
     raw->rcv_data=NULL;
 }
 /* input receiver raw data from stream -----------------------------------------

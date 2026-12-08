@@ -3802,6 +3802,14 @@ extern int sel_primary_freq(const obsd_t *obs, const nav_t *nav, const prcopt_t 
     const int *ord=(sys==SYS_CMP)?ord_cmp:ord_def;
     int k,f;
 
+    if (opt&&opt->l5_only==1) {
+        if (NFREQ>2&&nf>2&&(obs->P[2]!=0.0||obs->L[2]!=0.0)&&
+            sat2freq(obs->sat,obs->code[2],nav)>0.0) {
+            return 2;
+        }
+        return -1;
+    }
+
     for (k=0;k<MAXFREQ;k++) {
         f=ord[k];
         if (f>=nf) continue;
@@ -3825,6 +3833,7 @@ extern int sel_iflc_pair(const obsd_t *obs, const nav_t *nav, const prcopt_t *op
     double freq1,freq2;
     int k,i2,need_pl;
 
+    if (opt&&opt->l5_only==1) return 0;
     if (i1<0) return 0;
     freq1=sat2freq(obs->sat,obs->code[i1],nav);
     if (freq1<=0.0) return 0;

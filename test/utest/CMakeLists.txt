@@ -72,6 +72,9 @@ target_link_libraries(t_phase5 rtklib m ${BASE_LIBRARIES})
 add_executable(t_phase6 t_phase6.c)
 target_link_libraries(t_phase6 rtklib m ${BASE_LIBRARIES})
 
+add_executable(t_phase7 t_phase7.c)
+target_link_libraries(t_phase7 rtklib OpenSSL::Crypto m ${BASE_LIBRARIES})
+
 
 add_test(NAME matrix_test COMMAND t_matrix WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME time_test COMMAND t_time WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -89,3 +92,4 @@ add_test(NAME tlr_test COMMAND t_tle WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DI
 add_test(NAME phase4_test COMMAND t_phase4 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME phase5_test COMMAND t_phase5 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME phase6_test COMMAND t_phase6 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME phase7_test COMMAND t_phase7 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

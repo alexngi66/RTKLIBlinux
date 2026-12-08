@@ -13,6 +13,7 @@ project(rtklib LANGUAGES CXX C VERSION 2.4.3)
 
 include(GNUInstallDirs)
 include(CTest)
+find_package(OpenSSL REQUIRED)
 
 option(IERS_MODEL "Use Earth models from IERS" OFF)
 

@@ -207,6 +207,17 @@ static double prange(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt,
 
         if (sys==SYS_GPS||sys==SYS_QZS) {
             b1=gettgd(sat,nav,0); /* TGD (m) */
+            if (f1==2) {
+                double isc=0.0;
+                if      (obs->code[f1]==CODE_L5I) isc=gettgd(sat,nav,3);
+                else if (obs->code[f1]==CODE_L5Q) isc=gettgd(sat,nav,4);
+                else if (obs->code[f1]==CODE_L5X) {
+                    double i5=gettgd(sat,nav,3),q5=gettgd(sat,nav,4);
+                    isc=(i5!=0.0&&q5!=0.0)?0.5*(i5+q5):(i5!=0.0?i5:q5);
+                }
+                if (isc!=0.0) b1-=isc;
+                else          b1*=SQR(FREQL1/FREQL2);
+            }
             return P1-b1;
         }
         else if (sys==SYS_GLO) {
@@ -215,8 +226,16 @@ static double prange(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt,
             return P1-b1/(gamma-1.0);
         }
         else if (sys==SYS_GAL) {
-            if (getseleph(SYS_GAL)) b1=gettgd(sat,nav,0); /* BGD_E1E5a */
-            else                    b1=gettgd(sat,nav,1); /* BGD_E1E5b */
+            if (f1==2) {
+                double gamma_e5a=SQR(FREQL1/FREQL5);
+                if (getseleph(SYS_GAL)) b1=gamma_e5a*gettgd(sat,nav,0);
+                else                    b1=gamma_e5a*gettgd(sat,nav,0)+
+                                           (gettgd(sat,nav,1)-gettgd(sat,nav,0));
+            }
+            else {
+                if (getseleph(SYS_GAL)) b1=gettgd(sat,nav,0); /* BGD_E1E5a */
+                else                    b1=gettgd(sat,nav,1); /* BGD_E1E5b */
+            }
             return P1-b1;
         }
         else if (sys==SYS_CMP) {
@@ -348,6 +367,9 @@ static int rescode(int iter, const obsd_t *obs, int n, const double *rs,
         }
         /* excluded satellite? */
         if (satexclude(sat,vare[i],svh[i],opt)) continue;
+        if (opt->osnma_mode==2&&sys==SYS_GAL&&
+            (nav->osnma_auth[sat-1]==AUTH_FAILED||
+             nav->osnma_auth[sat-1]==AUTH_SPOOFED)) continue;
         
         /* geometric distance and elevation mask*/
         if ((r=geodist(rs+i*6,rr,e))<=0.0) continue;

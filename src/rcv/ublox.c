@@ -1009,6 +1009,8 @@ static int decode_inav(raw_t *raw, int sat, int off)
         raw->gal_osnma.osnma[i]=(uint8_t)getbitu(buff,128+18+8*i,8);
     }
     raw->osnma_frame_cnt++;
+    gal_osnma_process(raw);
+    gal_ewss_process(raw);
 
     if (type>6) return 0;
     

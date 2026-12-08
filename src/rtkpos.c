@@ -382,6 +382,17 @@ extern int rtkoutstat(rtk_t *rtk, int level, char *buff)
             }
         }
     }
+    if (rtk->ewss.valid) {
+        char eid[32]="";
+        if (rtk->ewss.sat>0) satno2id(rtk->ewss.sat,eid);
+        append_stat(&p,end,"$EWSS,%d,%.3f,%s,%u,%u,%u,%u,%.5f,%.5f,%.2f,%.2f,%.1f,%u,%.2f,%u\n",
+                    week,tow,*eid?eid:"E00",rtk->ewss.msg_type,rtk->ewss.country,
+                    rtk->ewss.category,rtk->ewss.severity,
+                    rtk->ewss.lat,rtk->ewss.lon,
+                    rtk->ewss.semi_major_km,rtk->ewss.semi_minor_km,
+                    rtk->ewss.azimuth_deg,rtk->ewss.in_geofence,
+                    rtk->ewss.dist_km,rtk->ewss.osnma_auth);
+    }
 
     return (int)(p-buff);
 }
@@ -1020,6 +1031,7 @@ static void udbias(rtk_t *rtk, double tt, const obsd_t *obs, const int *sat,
         }
     }
     for (k=0;k<nf;k++) {
+        if (rtk->opt.l5_only==1&&k!=2) continue;
         /* reset phase-bias if instantaneous AR or expire obs outage counter */
         for (i=1;i<=MAXSAT;i++) {
 
@@ -1175,6 +1187,7 @@ static void zdres_sat(int base, double r, const obsd_t *obs, const nav_t *nav,
     }
     else {
         for (i=0;i<nf;i++) {
+            if (opt->l5_only==1&&i!=2) continue;
             if ((freq[i]=sat2freq(obs->sat,obs->code[i],nav))==0.0) continue;
 
             /* check SNR mask */
@@ -1241,6 +1254,9 @@ static int zdres(int base, const obsd_t *obs, int n, const double *rs,
 
         /* excluded satellite? */
         if (satexclude(obs[i].sat,var[i],svh[i],opt)) continue;
+        if (opt->osnma_mode==2&&satsys(obs[i].sat,NULL)==SYS_GAL&&
+            (nav->osnma_auth[obs[i].sat-1]==AUTH_FAILED||
+             nav->osnma_auth[obs[i].sat-1]==AUTH_SPOOFED)) continue;
 
         /* adjust range for satellite clock-bias */
         r+=-CLIGHT*dts[i*2];
@@ -4136,6 +4152,7 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         int sat=obs[i].sat,f;
         if (sat<=0||sat>MAXSAT) continue;
         rtk->ssat[sat-1].sys=satsys(sat,NULL);
+        rtk->ssat[sat-1].auth=nav->osnma_auth[sat-1];
         for (f=0;f<NF(opt)&&f<NFREQ;f++) {
             if (obs[i].code[f]!=CODE_NONE) rtk->ssat[sat-1].code[f][0]=obs[i].code[f];
             rtk->ssat[sat-1].lli[f]=obs[i].LLI[f];
@@ -4164,6 +4181,40 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         has_prev_out=1;
     }
 
+    /* Phase 7A: automatic L1-jamming fallback to L5/E5a/B2a-only */
+    int saved_l5_only=rtk->opt.l5_only;
+    if (rtk->opt.l5_only==2) {
+        int jam_trig=0,n_l5=0,n_l1_ok=0;
+        if (rtk->rf_mon.nblocks>0) {
+            /* block 0 is L1 (1575 MHz) on dual-band / all-band u-blox receivers */
+            if (rtk->rf_mon.jam_state[0]>=2||rtk->rf_mon.jam_ind[0]>=180) {
+                jam_trig=1;
+            }
+        }
+        for (i=0;i<nu;i++) {
+            int f_l1=(satsys(obs[i].sat,NULL)==SYS_CMP&&obs[i].P[0]==0.0)?4:0;
+            if (NFREQ>2&&obs[i].P[2]!=0.0) n_l5++;
+            if (obs[i].P[f_l1]!=0.0&&
+                (obs[i].SNR[f_l1]==0.0f||obs[i].SNR[f_l1]>=20.0f)) {
+                n_l1_ok++;
+            }
+        }
+        if (n_l5>=4&&n_l1_ok==0) jam_trig=1;
+        if (jam_trig) {
+            rtk->l5_fallback=1;
+            rtk->l5_fallback_cnt=10;
+        }
+        else if (rtk->l5_fallback_cnt>0) {
+            rtk->l5_fallback_cnt--;
+            if (rtk->l5_fallback_cnt==0) rtk->l5_fallback=0;
+        }
+        if (rtk->l5_fallback) rtk->opt.l5_only=1;
+    }
+    else {
+        rtk->l5_fallback=(rtk->opt.l5_only==1);
+        rtk->l5_fallback_cnt=0;
+    }
+
     /* rover position and time by single point positioning, skip if
      position variance smaller than threshold */
     if (rtk->P[0]==0||rtk->P[0]>STD_PREC_VAR_THRESH) {
@@ -4172,6 +4223,7 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 
             if (!rtk->opt.dynamics) {
                 outsolstat(rtk,nav);
+                rtk->opt.l5_only=saved_l5_only;
                 return 0;
             }
         }
@@ -4195,6 +4247,7 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     /* single point positioning */
     if (opt->mode==PMODE_SINGLE) {
         outsolstat(rtk,nav);
+        rtk->opt.l5_only=saved_l5_only;
         return 1;
     }
     /* suppress output of single solution */
@@ -4206,12 +4259,14 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         zerobase_pos(rtk,obs,nu,nr,nav);
         rtk->epoch++;
         outsolstat(rtk,nav);
+        rtk->opt.l5_only=saved_l5_only;
         return 1;
     }
     /* precise point positioning */
     if (opt->mode>=PMODE_PPP_KINEMA&&opt->mode<=PMODE_PPP_FIXED) {
         pppos(rtk,obs,nu,nav);
         outsolstat(rtk,nav);
+        rtk->opt.l5_only=saved_l5_only;
         return 1;
     }
     /* check base outage (nr==0 or stale base > maxtdiff) */
@@ -4223,11 +4278,13 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
             trace(3,"rtkpos  : base outage, using HAS-PPP fallback (Q=%d)\n",
                   rtk->sol.stat);
             outsolstat(rtk,nav);
+            rtk->opt.l5_only=saved_l5_only;
             return 1;
         }
         if (nr==0) {
             errmsg(rtk,"no base station observation data for rtk\n");
             outsolstat(rtk,nav);
+            rtk->opt.l5_only=saved_l5_only;
             return 1;
         }
     }
@@ -4237,6 +4294,7 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
         if (rtk->P[0]==0||rtk->P[0]>STD_PREC_VAR_THRESH) {
             if (!pntpos(obs+nu,nr,nav,&rtk->opt,&solb,NULL,NULL,msg)) {
                 errmsg(rtk,"base station position error (%s)\n",msg);
+                rtk->opt.l5_only=saved_l5_only;
                 return 0;
             }
             /* if base position uninitialized, use full position */
@@ -4255,6 +4313,7 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
 
         if (fabs(rtk->sol.age)>MIN(TTOL_MOVEB,opt->maxtdiff)) {
             errmsg(rtk,"time sync error for moving-base (age=%.1f)\n",rtk->sol.age);
+            rtk->opt.l5_only=saved_l5_only;
             return 0;
         }
 
@@ -4301,6 +4360,7 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     }
     rtk->epoch++;
     outsolstat(rtk,nav);
+    rtk->opt.l5_only=saved_l5_only;
 
     return 1;
 }

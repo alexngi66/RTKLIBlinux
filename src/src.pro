@@ -44,6 +44,8 @@ SOURCES += rtkcmn.c \
     download.c \
     ephemeris.c \
     gal_has.c \
+    gal_osnma.c \
+    gal_ewss.c \
     obs_qc.c \
     robust.c \
     sat_qual.c \

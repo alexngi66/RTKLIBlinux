@@ -907,6 +907,7 @@ typedef struct {        /* navigation data type */
     sbsion_t sbsion[MAXBAND+1]; /* SBAS ionosphere corrections */
     dgps_t dgps[MAXSAT]; /* DGPS corrections */
     ssr_t ssr[MAXSAT];  /* SSR corrections */
+    uint8_t osnma_auth[MAXSAT]; /* Phase 7B Galileo OSNMA auth state (AUTH_*) */
 } nav_t;
 
 typedef struct {        /* station parameter type */
@@ -1125,6 +1126,8 @@ typedef struct {        /* processing options type */
     int  hybrid_ppp;    /* Phase 6B 4-constellation hybrid HAS+TDCP PPP (0:off,1:on) */
     int  glide_mode;    /* Phase 6B standalone GLIDE-style pass-to-pass mode (0:off,1:on) */
     int  longbase_ar;   /* Phase 6C long-baseline atmo & cascaded EWL/WL/NL AR (0:off,1:on) */
+    int  l5_only;       /* Phase 7A L5/E5a/B2a-only mode (0:off,1:on,2:auto-rf) */
+    int  osnma_mode;    /* Phase 7B Galileo OSNMA mode (0:off,1:log,2:strict) */
 } prcopt_t;
 
 typedef struct {        /* solution options type */
@@ -1246,6 +1249,7 @@ typedef struct {        /* satellite status type */
     double cmc_prev[NFREQ]; /* previous rover code-minus-carrier (m) */
     gtime_t cmc_pt[NFREQ]; /* previous CMC epoch time */
     uint32_t slip_rep_cnt; /* repaired cycle-slip count */
+    uint8_t auth;       /* Phase 7B Galileo OSNMA authentication state (AUTH_*) */
 } ssat_t;
 
 typedef struct {        /* ambiguity control type */
@@ -1267,6 +1271,29 @@ typedef struct {        /* UBX-MON-RF summary (up to 4 RF blocks) */
     uint16_t noise[4];
     uint16_t agc[4];
 } rcv_rf_mon_t;
+
+typedef struct {        /* Phase 7C Galileo EWSS / EWM decoded alert */
+    gtime_t time;       /* receive time */
+    int sat;            /* transmitting Galileo satellite */
+    uint8_t valid;      /* 1: valid decoded EWM */
+    uint8_t msg_type;   /* 0:Test, 1:Alert, 2:Update, 3:Cancel */
+    uint16_t country;   /* Country / Authority ID (9-bit) */
+    uint8_t provider;   /* Provider ID (5-bit) */
+    uint8_t category;   /* Event category & sub-category (7-bit) */
+    uint8_t severity;   /* 0:Info, 1:Moderate, 2:Severe, 3:Extreme */
+    uint8_t onset;      /* Onset code (5-bit) */
+    uint8_t duration;   /* Duration code (3-bit) */
+    uint32_t guidance;  /* Guidance bitmask */
+    uint16_t alert_id;  /* Alert sequence/ID */
+    double lat;         /* Target ellipse center latitude (deg) */
+    double lon;         /* Target ellipse center longitude (deg) */
+    double semi_major_km; /* Semi-major axis (km) */
+    double semi_minor_km; /* Semi-minor axis (km) */
+    double azimuth_deg; /* Semi-major axis azimuth (deg clockwise from N) */
+    uint8_t in_geofence;  /* 1: receiver position is inside target ellipse */
+    double dist_km;     /* Distance from receiver to ellipse center (km) */
+    uint8_t osnma_auth; /* Phase 7B ADKD=2 auth state (AUTH_*) */
+} gal_ewss_alert_t;
 
 typedef struct {        /* AR validation diagnostics for $AR telemetry */
     int nb, ns;         /* number of DD ambiguities / unique SVs */
@@ -1347,6 +1374,9 @@ typedef struct {        /* RTK control/result type */
     int ppp_iode_prev[MAXSAT]; /* Phase 6B previous BRDC iode for GLIDE step absorption */
     double ppp_eph_rs_prev[MAXSAT][3]; /* Phase 6B previous sat ECEF pos for GLIDE step check */
     double ppp_eph_dts_prev[MAXSAT];   /* Phase 6B previous sat clock for GLIDE step check */
+    int l5_fallback;    /* Phase 7A active L1-jamming L5-only fallback flag */
+    int l5_fallback_cnt; /* Phase 7A fallback hysteresis counter */
+    gal_ewss_alert_t ewss; /* Phase 7C latest Galileo EWSS alert */
 } rtk_t;
 
 typedef struct {        /* Galileo E6-B C/NAV HAS page */
@@ -1419,6 +1449,9 @@ typedef struct {        /* receiver raw data control type */
     uint32_t osnma_frame_cnt;     /* total CRC-valid E1-B I/NAV frames */
     rcv_rf_mon_t rf_mon;          /* latest RF monitor telemetry */
     rcv_cor_stat_t cor_stat;      /* latest correction status telemetry */
+    void *gal_osnma_ctx;          /* Phase 7B Galileo OSNMA state machine context */
+    gal_ewss_alert_t gal_ewss;    /* Phase 7C latest decoded Galileo EWSS alert */
+    void *gal_ewss_ctx;           /* Phase 7C Galileo EWSS context */
 } raw_t;
 
 typedef struct {        /* stream type */
@@ -1863,6 +1896,28 @@ EXPORT int decode_gps_cnav(const uint8_t *buff, int sat, gtime_t time,
                            eph_t *eph, double *ion, double *utc);
 EXPORT void gal_has_free(void *ctx);
 EXPORT int  gal_has_decode_page(raw_t *raw);
+
+/* Phase 7B Galileo OSNMA authentication states & API ------------------------*/
+#define AUTH_NONE    0
+#define AUTH_PENDING 1
+#define AUTH_OK      2
+#define AUTH_FAILED  3
+#define AUTH_SPOOFED 4
+
+EXPORT void gal_osnma_free(void *ctx);
+EXPORT int  gal_osnma_set_merkle_root(void *ctx, const uint8_t *root, int len);
+EXPORT int  gal_osnma_set_pubkey(void *ctx, int pkid, int pktype,
+                                 const uint8_t *pk, int pklen);
+EXPORT int  gal_osnma_load_xml(void *ctx, const char *path);
+EXPORT int  gal_osnma_process(raw_t *raw);
+EXPORT int  gal_osnma_get_sat_auth(const void *ctx, int sat);
+EXPORT int  gal_osnma_get_adkd2_auth(const void *ctx, int sat);
+
+/* Phase 7C Galileo EWSS / EWM CAMF decoder & geo-fencing --------------------*/
+EXPORT void gal_ewss_free(void *ctx);
+EXPORT int  gal_ewss_decode_camf(const uint8_t *bits122, gal_ewss_alert_t *alert);
+EXPORT int  gal_ewss_geofence(gal_ewss_alert_t *alert, const double *rr);
+EXPORT int  gal_ewss_process(raw_t *raw);
 
 /* satellite and signal quality functions ------------------------------------*/
 #define SVCLK_UNKNOWN 0
