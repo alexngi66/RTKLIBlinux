@@ -1272,24 +1272,30 @@ typedef struct {        /* UBX-MON-RF summary (up to 4 RF blocks) */
     uint16_t agc[4];
 } rcv_rf_mon_t;
 
-typedef struct {        /* Phase 7C Galileo EWSS / EWM decoded alert */
+typedef struct {        /* Phase 7C Galileo EWSS / EWM decoded alert (CAMF v1.2) */
     gtime_t time;       /* receive time */
     int sat;            /* transmitting Galileo satellite */
     uint8_t valid;      /* 1: valid decoded EWM */
-    uint8_t msg_type;   /* 0:Test, 1:Alert, 2:Update, 3:Cancel */
-    uint16_t country;   /* Country / Authority ID (9-bit) */
-    uint8_t provider;   /* Provider ID (5-bit) */
-    uint8_t category;   /* Event category & sub-category (7-bit) */
-    uint8_t severity;   /* 0:Info, 1:Moderate, 2:Severe, 3:Extreme */
-    uint8_t onset;      /* Onset code (5-bit) */
-    uint8_t duration;   /* Duration code (3-bit) */
-    uint32_t guidance;  /* Guidance bitmask */
-    uint16_t alert_id;  /* Alert sequence/ID */
+    uint8_t msg_type;   /* A1: 0:Test, 1:Alert, 2:Update, 3:Cancel (2-bit) */
+    uint16_t country;   /* A2: Country / Region ID (9-bit) */
+    uint8_t provider;   /* A3: Provider ID (5-bit) */
+    uint8_t category;   /* A4: Event category & sub-category (7-bit) */
+    uint8_t severity;   /* A5: 0:Unknown, 1:Moderate, 2:Severe, 3:Extreme (2-bit) */
+    uint8_t onset_week; /* A6: Hazard onset week (0:current, 1:next week, 1-bit) */
+    uint16_t onset_tow; /* A7: Hazard onset time of week in UTC min (14-bit) */
+    uint8_t duration;   /* A8: Duration code (0:Unknown,1:<6h,2:6-12h,3:12-24h, 2-bit) */
+    uint8_t lib_type;   /* A9: Library type (0:International, 1:National, 1-bit) */
+    uint8_t lib_ver;    /* A10: Library version ID 0..7 (#1..#8, 3-bit) */
+    uint8_t instr_a;    /* A11: Primary instruction List A (5-bit) */
+    uint8_t instr_b;    /* A11: Secondary instruction List B (5-bit) */
+    uint8_t spec_type;  /* A17: Specific settings type (0:B1..3:B4, 2-bit) */
+    uint16_t spec_data; /* A18: Specific settings payload (15-bit) */
+    uint64_t alert_id;  /* Composite Alert ID key (A2|A3|A4|A6|A7, 36-bit) */
     double lat;         /* Target ellipse center latitude (deg) */
     double lon;         /* Target ellipse center longitude (deg) */
     double semi_major_km; /* Semi-major axis (km) */
     double semi_minor_km; /* Semi-minor axis (km) */
-    double azimuth_deg; /* Semi-major axis azimuth (deg clockwise from N) */
+    double azimuth_deg; /* Semi-major axis azimuth (deg CCW from East toward North) */
     uint8_t in_geofence;  /* 1: receiver position is inside target ellipse */
     double dist_km;     /* Distance from receiver to ellipse center (km) */
     uint8_t osnma_auth; /* Phase 7B ADKD=2 auth state (AUTH_*) */
@@ -1391,13 +1397,15 @@ typedef struct {        /* Galileo E6-B C/NAV HAS page */
     uint8_t page[53];   /* 424-bit HAS page body */
 } gal_has_page_t;
 
-typedef struct {        /* Galileo E1-B I/NAV word + OSNMA payload */
+typedef struct {        /* Galileo E1-B I/NAV word + OSNMA + SAR/EWSS payload */
     gtime_t time;       /* receive time */
     int sat;            /* satellite number */
     uint8_t valid;      /* 1: CRC-24Q valid */
+    uint8_t is_e1b;     /* 1: E1-B component (carries OSNMA & SAR/EWSS) */
     uint8_t wtype;      /* 6-bit I/NAV word type (0..63) */
     uint8_t word[16];   /* 128-bit I/NAV word (112 even + 16 odd) */
     uint8_t osnma[5];   /* 40-bit OSNMA field (8b HKROOT + 32b MACK) */
+    uint32_t sar_ewss;  /* 22-bit SAR/EWSS field from E1-B odd page part */
 } gal_inav_osnma_t;
 
 typedef struct {        /* UBX-RXM-COR correction status summary */
