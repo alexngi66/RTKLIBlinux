@@ -39,6 +39,9 @@ const char *PTypes[] = {QT_TRANSLATE_NOOP("Plot", "Ground Track"),
                         QT_TRANSLATE_NOOP("Plot", "SNR/MP-El"),
                         QT_TRANSLATE_NOOP("Plot", "MP-Skyplot"),
                         QT_TRANSLATE_NOOP("Plot", "Iono-Skyplot"),
+                        QT_TRANSLATE_NOOP("Plot", "Residual-Skyplot"),
+                        QT_TRANSLATE_NOOP("Plot", "Residual-Heatmap"),
+                        QT_TRANSLATE_NOOP("Plot", "MP-Heatmap"),
                         ""};
 // show message in status-bar -----------------------------------------------
 void Plot::showMessage(const QString &msg)
@@ -351,8 +354,9 @@ QColor Plot::observationColor(const obsd_t *obs, double az, double el, QVariant 
             return Qt::black;
         }
         color = plotOptDialog->getMarkerColor(0, 3 - n + (n > 2 ? 5 : 0));
-    } else if (strcmp(obstype.typeName(), "int") == 0) {  // frequency
+    } else if (obstype.typeId() == QMetaType::Int) {  // frequency slot (1..NFREQ)
         freq = obstype.toInt();
+        if (freq < 1 || freq > NFREQ + NEXOBS) return Qt::black;
         if (obs->L[freq-1] == 0.0 && obs->P[freq-1] == 0.0) {
             return Qt::black;
         }
@@ -376,7 +380,51 @@ QColor Plot::observationColor(const obsd_t *obs, double az, double el, QVariant 
 
     return color;
 }
-// get observation data color -----------------------------------------------
+// resolve observation slot (0..NFREQ+NEXOBS-1) from slot index or code string
+int Plot::resolveObsSlot(const obsd_t *obs, const QVariant &obstype) const
+{
+    if (!obs || obstype.isNull()) return -1;
+    if (obstype.typeId() == QMetaType::Int) {
+        int idx = obstype.toInt() - 1;
+        return (0 <= idx && idx < NFREQ + NEXOBS) ? idx : -1;
+    }
+    const QByteArray codeStr = obstype.toString().toLatin1();
+    for (int i = 0; i < NFREQ + NEXOBS; i++) {
+        if (!strcmp(code2obs(obs->code[i]), codeStr.constData())) return i;
+    }
+    return -1;
+}
+// check if plotType is a polar skyplot view ----------------------------------
+bool Plot::isSkyPlotType(int type) const
+{
+    return type == PLOT_SKY || type == PLOT_SSKY || type == PLOT_MPS ||
+           type == PLOT_IONOS || type == PLOT_RSKY || type == PLOT_RSH ||
+           type == PLOT_MPH;
+}
+// map normalized [0..1] heatmap intensity to green -> amber -> red ---------
+QColor Plot::heatColor(double normVal)
+{
+    double v = qBound(0.0, normVal, 1.0);
+    int r, g, b;
+    if (v <= 0.5) {
+        double t = v * 2.0;
+        r = static_cast<int>(16 + t * (245 - 16));
+        g = static_cast<int>(185 + t * (158 - 185));
+        b = static_cast<int>(129 + t * (11 - 129));
+    } else {
+        double t = (v - 0.5) * 2.0;
+        r = static_cast<int>(245 + t * (220 - 245));
+        g = static_cast<int>(158 + t * (38 - 158));
+        b = static_cast<int>(11 + t * (38 - 11));
+    }
+    return QColor(r, g, b);
+}
+// map carrier-phase residual |resc| (m) to sky marker color (0..0.10 m) ------
+QColor Plot::resColor(double absResM)
+{
+    return heatColor(fabs(absResM) / 0.10);
+}
+// get snr color ------------------------------------------------------------
 QColor Plot::snrColor(double snr)
 {
     QColor c1, c2;

@@ -46,6 +46,9 @@
 #define PLOT_SNRE   13                  // plot-type: snr/mp-el-plot
 #define PLOT_MPS    14                  // plot-type: mp-skyplot
 #define PLOT_IONOS  15                  // plot-type: iono-skyplot
+#define PLOT_RSKY   16                  // plot-type: residual-skyplot (solution)
+#define PLOT_RSH    17                  // plot-type: residual sky-heatmap (solution)
+#define PLOT_MPH    18                  // plot-type: mp sky-heatmap (obs)
 
 #define ORG_STARTPOS 0                  // plot-origin: start position
 #define ORG_ENDPOS  1                   // plot-origin: end position
@@ -347,7 +350,10 @@ private:
     void drawObservationEphemeris(QPainter &g,double *yp);
     void drawSkyImage(QPainter &g,int level);
     void drawSky(QPainter &g,int level);
-    void drawSolSky(QPainter &g,int level);
+    void drawSolSky(QPainter &g,int level, int residualMode = 0);
+    void drawPolarHeatmap(QPainter &g, double radius, const double grid[18][72], const int cnt[18][72], double maxVal);
+    void drawResHeatmap(QPainter &g, int level);
+    void drawMpHeatmap(QPainter &g, int level);
     void drawDop(QPainter &g,int level);
     void drawSolDop(QPainter &g,int level);
     void drawDopStat(QPainter &g,double *dop, int *ns, int n);
@@ -370,6 +376,10 @@ private:
     QColor snrColor(double snr);
     QColor mpColor(double mp);
     QColor ionoColor(double iono);
+    QColor resColor(double absResM);
+    QColor heatColor(double normVal);
+    int resolveObsSlot(const obsd_t *obs, const QVariant &obstype) const;
+    bool isSkyPlotType(int type) const;
     void readStationPosition(const QString &file, const QString &sta, double *rr);
     int searchPosition(int x, int y);
     void timeSpan(gtime_t *ts, gtime_t *te, double *tint);
