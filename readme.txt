@@ -125,3 +125,12 @@ CONTINUOUS FIELD POSITIONING: DATUM BRIDGING, OUTAGE COASTING, HYBRID HAS-PPP & 
 - Physics-based SSR outage coasting (pos2-ssrcoast, pos2-ssrcoastmax, satpos_ssr_set_coast() in src/ephemeris.c) with damped orbit/clock extrapolation, hrclk decay, and constellation clock-drift variance growth up to 600 s.
 - Hybrid 4-constellation HAS-PPP & GLIDE pass-to-pass mode (pos2-hybridppp, pos2-glide in src/ppp.c & src/pntpos.c): shared TDCP, 3-band slip repair (ewl_wl_repair_sat_m()), centered-median IGG-III, transmission-time satposs() BRDC fallback, and GLIDE IODE step absorption.
 - Long-baseline (10-100 km) RTK optimization (pos2-longbasear in src/rtkpos.c): OU (tau = 900 s) Gauss-Markov ionosphere in udion(), convergence-gated height-aware relative ZWD prior in ddres(), cascaded EWL/WL/NL LAMBDA (cascade_ewl_wl_ar()), iono-aware PAR, and per-PRN SSR/BRDC fallback.
+
+URBAN/CANOPY 5 HZ X20P TUNING & PROFILE (data/config/x20p_ppk.conf):
+- Added verified cross-receiver 5 Hz PPK profile in data/config/x20p_ppk.conf (for ZED-X20P HPG 2.12 + ZED-F9P-15B / CORS bases), paired with tightened code-outlier guards in ddres(), 5 Hz Qb_s ambiguity-search floor, NLOS/SNR-aware sat_qual_ref_score(), zenith-exempt env_classify_epoch() wall/canopy detection, velocity-only TDCP udpos(), and rank-deficient / low-BSR AR gating.
+
+PNT RESILIENCE: L5-ONLY FALLBACK, GALILEO OSNMA & EWSS (Phase 7):
+- L5-only positioning & L1-jamming fallback (pos1-l5only=off|on|auto): scales ionospheric delay and TGD/ISC parameters by (f_L1/f_L5)^2 across single/RTK/PPP modes when L1 is denied or degraded, with UBX-MON-RF RF-jamming auto-switch.
+- Native C Galileo OSNMA engine (src/gal_osnma.c, pos2-osnma): implements OSNMA SIS ICD v1.1 DSM-PKR, DSM-KROOT, TESLA chain walkback, and ADKD=0/4/12/2 I/NAV word authentication hooks from E1-B RXM-SFRBX frames.
+- Galileo EWSS / EWM alert decoder & geo-fencing (src/gal_ewss.c): compliant with Galileo OS SIS ICD Issue 2.3 and EWSS CAMF Specification Issue 1.2 (E1-B-gated 8-part x 22-bit SAR/EWSS reassembly, Message Code 0101 + 20-bit column LRC parity, 122-bit CAMF decoding with B1 ellipse refinement, and East-to-North CCW elliptical geo-fencing).
+- Full engineering metrics, baseline-vs-upgraded replay benchmarks, and CTest/dataset references (74/74 CTest passing) are documented in doc/upgrade_report.md.
