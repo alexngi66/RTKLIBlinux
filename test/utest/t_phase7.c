@@ -301,49 +301,131 @@ static void test_phase7b_osnma(void)
 #pragma GCC diagnostic pop
 #endif
 
+static uint32_t get_bits_u(const uint8_t *buf, int pos, int len)
+{
+    uint32_t v = 0;
+    for (int i = 0; i < len; i++) {
+        int p = pos + i;
+        v = (v << 1) | ((buf[p >> 3] >> (7 - (p & 7))) & 1u);
+    }
+    return v;
+}
+
 static void test_phase7c_ewss(void)
 {
-    uint8_t camf[16] = {0};
-    gal_ewss_alert_t alert = {0};
+    uint8_t camf[16] = {0}, camf_b1[16] = {0}, msg160[20] = {0};
+    gal_ewss_alert_t alert = {0}, alert_b1 = {0};
+    raw_t raw;
+    gtime_t t0 = epoch2time((double[]){2026, 12, 14, 15, 0, 0});
+    int gal_sat = satno(SYS_GAL, 11);
 
-    /* Encode 122-bit CAMF alert centered at Munich (48.1351 N, 11.5820 E) */
-    uint32_t lat_raw = (uint32_t)llround((48.1351 + 90.0) * 131071.0 / 180.0);
-    uint32_t lon_raw = (uint32_t)llround((11.5820 + 180.0) * 262143.0 / 360.0);
-    set_bits_u(camf,   0,  2, 1);       /* Alert */
-    set_bits_u(camf,   2,  9, 276);     /* DE */
-    set_bits_u(camf,  11,  5, 3);       /* Provider */
-    set_bits_u(camf,  16,  7, 12);      /* Category */
-    set_bits_u(camf,  23,  2, 3);       /* Extreme */
-    set_bits_u(camf,  25,  5, 1);       /* Onset */
-    set_bits_u(camf,  30,  3, 4);       /* Duration */
-    set_bits_u(camf,  33, 19, 0x12345); /* Guidance */
-    set_bits_u(camf,  52, 17, lat_raw);
-    set_bits_u(camf,  69, 18, lon_raw);
-    set_bits_u(camf,  87,  5, 10);      /* semi-major: 0.25 * 2^5 = 8.0 km */
-    set_bits_u(camf,  92,  5, 6);       /* semi-minor: 0.25 * 2^3 = 2.0 km */
-    set_bits_u(camf,  97,  6, 0);       /* azimuth: 0 deg (North) */
-    set_bits_u(camf, 103, 19, 42);      /* alert_id */
+    /* Encode 122-bit CAMF v1.2 alert centered at Munich (48.1351 N, 11.5820 E) */
+    uint32_t lat_idx = (uint32_t)llround((48.1351 + 90.0) * 65535.0 / 180.0);
+    uint32_t lon_idx = (uint32_t)llround((11.5820 + 180.0) * 131071.0 / 360.0);
+    set_bits_u(camf,   0,  2, 1);       /* A1: Alert */
+    set_bits_u(camf,   2,  9, 276);     /* A2: DE */
+    set_bits_u(camf,  11,  5, 3);       /* A3: Provider */
+    set_bits_u(camf,  16,  7, 12);      /* A4: Category */
+    set_bits_u(camf,  23,  2, 3);       /* A5: Extreme */
+    set_bits_u(camf,  25,  1, 1);       /* A6: Next week */
+    set_bits_u(camf,  26, 14, 1440);    /* A7: Tuesday 00:00 UTC (min) */
+    set_bits_u(camf,  40,  2, 2);       /* A8: 6-12h */
+    set_bits_u(camf,  42,  1, 0);       /* A9: International library */
+    set_bits_u(camf,  43,  3, 6);       /* A10: Library #7 */
+    set_bits_u(camf,  46,  5, 3);       /* A11 List A */
+    set_bits_u(camf,  51,  5, 2);       /* A11 List B */
+    set_bits_u(camf,  56, 16, lat_idx); /* A12 */
+    set_bits_u(camf,  72, 17, lon_idx); /* A13 */
+    set_bits_u(camf,  89,  5, 12);      /* A14: 8.085 km (Table A14 index 12) */
+    set_bits_u(camf,  94,  5, 8);       /* A15: 2.418 km (Table A15 index 8) */
+    set_bits_u(camf,  99,  6, 32);      /* A16: -90 + 32*180/64 = 0.0 deg (East) */
+    set_bits_u(camf, 105,  2, 1);       /* A17: B2 (coarse main ellipse resolution) */
+    set_bits_u(camf, 107, 15, 42);      /* A18 */
 
     assert(gal_ewss_decode_camf(camf, &alert) == 1);
-    assert(alert.msg_type == 1 && alert.country == 276 && alert.severity == 3);
-    assert(fabs(alert.lat - 48.1351) < 0.005);
-    assert(fabs(alert.lon - 11.5820) < 0.005);
-    assert(fabs(alert.semi_major_km - 8.0) < 1e-6);
-    assert(fabs(alert.semi_minor_km - 2.0) < 1e-6);
+    assert(alert.msg_type == 1 && alert.country == 276 && alert.provider == 3);
+    assert(alert.category == 12 && alert.severity == 3);
+    assert(alert.onset_week == 1 && alert.onset_tow == 1440 && alert.duration == 2);
+    assert(alert.lib_type == 0 && alert.lib_ver == 6 && alert.instr_a == 3 && alert.instr_b == 2);
+    assert(alert.spec_type == 1 && alert.spec_data == 42);
+    assert(alert.alert_id == ((276ULL << 27) | (3ULL << 22) | (12ULL << 15) | (1ULL << 14) | 1440ULL));
+    assert(fabs(alert.lat - 48.1351) < 0.003);
+    assert(fabs(alert.lon - 11.5820) < 0.003);
+    assert(fabs(alert.semi_major_km - 8.085) < 0.002);
+    assert(fabs(alert.semi_minor_km - 2.418) < 0.002);
+    assert(fabs(alert.azimuth_deg - 0.0) < 1e-6);
 
-    /* Point inside ellipse (5 km North of center) */
-    double pos_in[3] = {(48.1351 + 0.045) * D2R, 11.5820 * D2R, 500.0}, rr_in[3];
+    /* Verify East-to-North (CCW from East) azimuth convention:
+     * With azimuth = 0 deg (East), 5 km East is inside (a=8.085 km),
+     * while 5 km North is outside (b=2.418 km). */
+    double pos_in[3] = {alert.lat * D2R, (alert.lon + 0.067) * D2R, 500.0}, rr_in[3];
     pos2ecef(pos_in, rr_in);
     assert(gal_ewss_geofence(&alert, rr_in) == 1);
     assert(alert.in_geofence == 1);
 
-    /* Point outside ellipse (5 km East of center > 2.0 km semi-minor) */
-    double pos_out[3] = {48.1351 * D2R, (11.5820 + 0.07) * D2R, 500.0}, rr_out[3];
+    double pos_out[3] = {(alert.lat + 0.045) * D2R, alert.lon * D2R, 500.0}, rr_out[3];
     pos2ecef(pos_out, rr_out);
     assert(gal_ewss_geofence(&alert, rr_out) == 0);
     assert(alert.in_geofence == 0);
 
-    printf("  [PASS] Phase 7C: EWSS 122-bit CAMF decoder & ellipse geo-fencing\n");
+    /* Verify A17 == 0 (B1 improved ellipse resolution) interpolation */
+    memcpy(camf_b1, camf, sizeof(camf));
+    set_bits_u(camf_b1, 105,  2, 0);                            /* B1 */
+    set_bits_u(camf_b1, 107, 15, (4u << 12) | (0u << 9) | (4u << 6) | (0u << 3));
+    assert(gal_ewss_decode_camf(camf_b1, &alert_b1) == 1);
+    assert(fabs((alert_b1.lat - alert.lat) - 0.5 * (180.0 / 65535.0)) < 1e-6);
+    assert(alert_b1.semi_major_km < alert.semi_major_km && alert_b1.semi_major_km > 6.5);
+
+    /* Verify OS SIS ICD Issue 2.3 8-part SAR/EWSS E1-B reassembly + 20-bit LRC */
+    copy_bits_u(msg160,   4, camf,   0, 56);
+    set_bits_u (msg160,  60,  4, 5u);       /* Message Code '0101' */
+    copy_bits_u(msg160,  64, camf,  56, 56);
+    copy_bits_u(msg160, 140, camf, 112, 10);
+
+    uint32_t parts[8] = {0}, lrc = 0;
+    for (int p = 0; p < 8; p++) parts[p] = get_bits_u(msg160, p * 20, 20);
+    for (int p = 0; p < 8; p++) if (p != 6) lrc ^= parts[p];
+    parts[6] = lrc & 0xFFFFFu;
+
+    init_raw(&raw, STRFMT_UBX);
+    /* Negative guard: I/NAV Word Type 22 (ARAIM ISM) with S/L=0 must NOT decode EWSS */
+    raw.gal_osnma.valid = 1;
+    raw.gal_osnma.is_e1b = 1;
+    raw.gal_osnma.wtype = 22;
+    raw.gal_osnma.sat = gal_sat;
+    raw.gal_osnma.time = t0;
+    raw.gal_osnma.sar_ewss = 0u;
+    assert(gal_ewss_process(&raw) == 0 && raw.gal_ewss.valid == 0);
+
+    /* Feed all 8 parts cleanly on E1-B (wtype=2 nominal pages at 2s cadence) */
+    for (int p = 0; p < 8; p++) {
+        uint32_t start = (p == 0) ? 1u : 0u;
+        raw.gal_osnma.valid = 1;
+        raw.gal_osnma.is_e1b = 1;
+        raw.gal_osnma.wtype = 2;
+        raw.gal_osnma.sat = gal_sat;
+        raw.gal_osnma.time = timeadd(t0, (double)p * 2.0);
+        raw.gal_osnma.sar_ewss = (start << 21) | (1u << 20) | parts[p];
+        int res = gal_ewss_process(&raw);
+        if (p < 7) assert(res == 0);
+        else       assert(res == 1);
+    }
+    assert(raw.gal_ewss.valid == 1 && raw.gal_ewss.country == 276);
+    assert(fabs(raw.gal_ewss.semi_major_km - 8.085) < 0.002);
+
+    /* Corrupt 1 bit -> 20-bit column LRC must reject */
+    raw.gal_ewss.valid = 0;
+    for (int p = 0; p < 8; p++) {
+        uint32_t start = (p == 0) ? 1u : 0u;
+        uint32_t dat = parts[p] ^ ((p == 3) ? 1u : 0u);
+        raw.gal_osnma.time = timeadd(t0, 30.0 + (double)p * 2.0);
+        raw.gal_osnma.sar_ewss = (start << 21) | (1u << 20) | dat;
+        assert(gal_ewss_process(&raw) == 0);
+    }
+    assert(raw.gal_ewss.valid == 0);
+
+    free_raw(&raw);
+    printf("  [PASS] Phase 7C: EWSS OS SIS ICD 2.3 8-part SAR/EWSS + CAMF 1.2 & geo-fencing\n");
 }
 
 int main(void)

@@ -994,10 +994,12 @@ static int decode_inav(raw_t *raw, int sat, int off)
     }
     type=getbitu(buff,2,6); /* word type */
 
-    /* capture full I/NAV word + 40-bit OSNMA hook (includes word types > 6) */
+    /* capture full I/NAV word + 40-bit OSNMA + 22-bit SAR/EWSS hook on E1-B */
+    int is_e1b=(off==8)?(U1(raw->buff+8)<=1):1;
     raw->gal_osnma.time=raw->time;
     raw->gal_osnma.sat=sat;
     raw->gal_osnma.valid=1;
+    raw->gal_osnma.is_e1b=(uint8_t)is_e1b;
     raw->gal_osnma.wtype=(uint8_t)type;
     for (i=0,j=2;i<14;i++,j+=8) {
         raw->gal_osnma.word[i]=(uint8_t)getbitu(buff,j,8);
@@ -1006,11 +1008,14 @@ static int decode_inav(raw_t *raw, int sat, int off)
         raw->gal_osnma.word[i]=(uint8_t)getbitu(buff,j,8);
     }
     for (i=0;i<5;i++) {
-        raw->gal_osnma.osnma[i]=(uint8_t)getbitu(buff,128+18+8*i,8);
+        raw->gal_osnma.osnma[i]=is_e1b?(uint8_t)getbitu(buff,128+18+8*i,8):0;
     }
+    raw->gal_osnma.sar_ewss=is_e1b?getbitu(buff,128+58,22):0u;
     raw->osnma_frame_cnt++;
-    gal_osnma_process(raw);
-    gal_ewss_process(raw);
+    if (is_e1b) {
+        gal_osnma_process(raw);
+        gal_ewss_process(raw);
+    }
 
     if (type>6) return 0;
     

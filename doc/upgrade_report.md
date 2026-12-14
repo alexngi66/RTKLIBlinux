@@ -73,11 +73,11 @@ This report summarizes the engineering improvements implemented across **Phases 
     - **180 s outage (`09:53:00–09:56:00`):** `noSSR` blacked out for 160 s (`50/843`); unbridged HAS `76.6 cm`; **Phase 6 enabled achieved `48.7 cm` median (`843/843`, `-36.4%`, `refix = 6.4 s`)**.
     - **HAS `PPP-Kine` (`Swaths + P0e`):** Enabling `hybridppp + glide` cut median 2D error by **`-26.3%`** in `est-stec` (`200.8 cm -> 148.0 cm`) and **`-28.7%`** in `dual-freq` (`100.9 cm -> 71.9 cm`, reaching `18.6 cm` at `09:52`).
 
-### Phase 7: PNT Resilience — L5-Only Fallback, Galileo OSNMA & EWSS (`636b9102`)
-- **What was built:** Runtime `pos1-l5only` (`off | on | auto`) + `(f_L1/f_L5)²` iono/TGD scaling & `UBX-MON-RF` L1-jamming fallback; native C OSNMA state machine (`DSM-PKR`, `DSM-KROOT`, TESLA walkback, `ADKD=0/4/12/2`, `pos2-osnma`) in [gal_osnma.c](file:///home/alex/github/RTKLIBlinux/src/gal_osnma.c); and 122-bit CAMF EWSS/EWM alert decoder + geo-fencing in [gal_ewss.c](file:///home/alex/github/RTKLIBlinux/src/gal_ewss.c).
+### Phase 7: PNT Resilience — L5-Only Fallback, Galileo OSNMA & EWSS (`636b9102`, updated for EWSS ICD 2.3 / CAMF 1.2)
+- **What was built:** Runtime `pos1-l5only` (`off | on | auto`) + `(f_L1/f_L5)²` iono/TGD scaling & `UBX-MON-RF` L1-jamming fallback; native C OSNMA state machine (`DSM-PKR`, `DSM-KROOT`, TESLA walkback, `ADKD=0/4/12/2`, `pos2-osnma`) in [gal_osnma.c](file:///home/alex/github/RTKLIBlinux/src/gal_osnma.c); and OS SIS ICD Issue 2.3 (8-part E1-B `SAR/EWSS` + 20-bit column LRC parity) & CAMF Issue 1.2 122-bit EWSS/EWM alert decoder + geo-fencing in [gal_ewss.c](file:///home/alex/github/RTKLIBlinux/src/gal_ewss.c).
 - **Replay & Test Evidence:**
   - **`pos1-l5only=on` on `DS4-5-6-7` (without L1):** Achieved **`82.0%` (`1.79 cm`)** on `P0s`, **`12.3%` (`0.66 cm`)** on `P3`, **`94.2%`** on `Swaths`, and **`86.9%` (`1.07 cm`)** on `P0e`, with **`0` false fixes**. `pos1-l5only=auto` preserved `84.9–96.0%` across `P0s/P1/Swaths/P0e`.
-  - **OSNMA & EWSS (`t_phase7` + `rover.ubx`):** All synthetic ICD v1.1 `DSM-PKR`/`DSM-KROOT`/TESLA/`ADKD=0` authentication and 122-bit CAMF geo-fencing tests pass in `t_phase7`; `DS4-5-6-7` confirmed clean capture of `12,035` Galileo E1-B `sigId=1` `RXM-SFRBX` frames alongside `21,449` E6-B HAS frames.
+  - **OSNMA & EWSS (`t_phase7` + `rover.ubx`):** All synthetic ICD v1.1 `DSM-PKR`/`DSM-KROOT`/TESLA/`ADKD=0` authentication and OS SIS ICD Issue 2.3 8-part `SAR/EWSS` + CAMF Issue 1.2 geo-fencing tests (including `WT=22` ISM non-triggering and LRC corruption rejection) pass in `t_phase7`; `DS4-5-6-7` confirmed clean capture of `12,035` Galileo E1-B `sigId=1` `RXM-SFRBX` frames alongside `21,449` E6-B HAS frames.
 
 ---
 
