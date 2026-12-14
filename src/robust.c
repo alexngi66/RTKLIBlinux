@@ -786,8 +786,8 @@ extern void env_classify_epoch(env_state_t *env, ssat_t *ssat,
 {
     int i, f, nf = MIN(opt ? opt->nf : NFREQ, NFREQ);
     int n_high = 0, n_high_low_snr = 0, n_sig = 0, n_slip_hc = 0;
-    int n_dsnr = 0, n_good_az = 0, n_low_snr = 0, n_tot_sv = 0, n_cmc = 0;
-    double sum_dsnr2 = 0.0, sum_cos = 0.0, sum_sin = 0.0;
+    int n_dsnr = 0, n_good_az = 0, n_good_all = 0, n_low_snr = 0, n_tot_sv = 0, n_cmc = 0;
+    double sum_dsnr2 = 0.0, sum_cos = 0.0, sum_sin = 0.0, sum_cos_all = 0.0, sum_sin_all = 0.0;
     double cmc_list[MAXOBS * NFREQ];
     double canopy_raw, wall_raw, alpha = 0.25;
 
@@ -797,7 +797,7 @@ extern void env_classify_epoch(env_state_t *env, ssat_t *ssat,
         int sat = obs[i].sat;
         double el = azel ? azel[1 + i * 2] : 0.0;
         double az = azel ? azel[i * 2] : 0.0;
-        double max_snr_sv = 0.0, min_snr_sv = 99.0;
+        double max_snr_sv = 0.0, min_snr_sv = 99.0, sum_snr_sv = 0.0;
         int n_band_sv = 0;
         double dcmc_sv[NFREQ] = {0};
 
@@ -818,6 +818,7 @@ extern void env_classify_epoch(env_state_t *env, ssat_t *ssat,
             if (snr > 0.0) {
                 if (snr > max_snr_sv) max_snr_sv = snr;
                 if (snr < min_snr_sv) min_snr_sv = snr;
+                sum_snr_sv += snr;
                 n_band_sv++;
                 if (env->prev_snr[sat - 1][f] > 0.0f) {
                     double ds = snr - env->prev_snr[sat - 1][f];
@@ -858,15 +859,21 @@ extern void env_classify_epoch(env_state_t *env, ssat_t *ssat,
             }
         }
 
-        if (max_snr_sv > 0.0) {
+        if (max_snr_sv > 0.0 && n_band_sv > 0) {
+            double mean_snr_sv = sum_snr_sv / n_band_sv;
             if (el >= 35.0 * D2R) {
                 n_high++;
-                if (max_snr_sv < 38.0) n_high_low_snr++;
+                if (mean_snr_sv < 40.0 || min_snr_sv < 37.0) n_high_low_snr++;
             }
             if (max_snr_sv >= 38.0) {
-                sum_cos += cos(az);
-                sum_sin += sin(az);
-                n_good_az++;
+                sum_cos_all += cos(az);
+                sum_sin_all += sin(az);
+                n_good_all++;
+                if (el < 65.0 * D2R) {
+                    sum_cos += cos(az);
+                    sum_sin += sin(az);
+                    n_good_az++;
+                }
             } else if (max_snr_sv < 34.0) {
                 n_low_snr++;
             }
@@ -877,8 +884,13 @@ extern void env_classify_epoch(env_state_t *env, ssat_t *ssat,
     env->high_el_low_snr = (n_high >= 2) ? (float)n_high_low_snr / n_high : 0.0f;
     env->snr_fading_rms = (n_dsnr >= 4) ? (float)sqrt(sum_dsnr2 / n_dsnr) : 0.0f;
     env->halfc_slip_rate = (n_sig > 0) ? (float)n_slip_hc / n_sig : 0.0f;
-    env->az_asym = (n_good_az >= 3) ? (float)(hypot(sum_cos, sum_sin) / n_good_az)
-                                    : (n_tot_sv >= 4 ? 0.8f : 0.0f);
+    if (n_good_az >= 3) {
+        env->az_asym = (float)(hypot(sum_cos, sum_sin) / n_good_az);
+    } else if (n_good_all >= 3) {
+        env->az_asym = (float)(hypot(sum_cos_all, sum_sin_all) / n_good_all);
+    } else {
+        env->az_asym = (n_tot_sv >= 4 ? 0.8f : 0.0f);
+    }
     if (n_cmc > 0) {
         qsort(cmc_list, n_cmc, sizeof(double), cmp_double_asc);
         env->cmc_spread = (float)cmc_list[n_cmc / 2];
@@ -886,9 +898,9 @@ extern void env_classify_epoch(env_state_t *env, ssat_t *ssat,
         env->cmc_spread = 0.0f;
     }
 
-    canopy_raw = 0.45 * env->high_el_low_snr +
-                 0.30 * MIN(env->snr_fading_rms / 4.0, 1.0) +
-                 0.25 * MIN(env->halfc_slip_rate / 0.30, 1.0);
+    canopy_raw = 0.60 * MIN(env->high_el_low_snr / 0.65, 1.0) +
+                 0.25 * MIN(env->snr_fading_rms / 2.5, 1.0) +
+                 0.15 * MIN(env->halfc_slip_rate / 0.25, 1.0);
 
     {
         double asym_term = MAX(0.0, (env->az_asym - 0.35) / 0.55);

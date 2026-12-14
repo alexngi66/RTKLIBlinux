@@ -677,22 +677,24 @@ static void udpos(rtk_t *rtk, double tt)
     }
     free(ix); free(F); free(P); free(FP); free(x); free(xp);
 
-    /* Phase 5A: TDCP displacement constraint when velocity prediction drifts or obstructed */
+    /* Phase 5A: TDCP velocity correction when predicted velocity drifts (never mix sol.rr into float x) */
     if (rtk->opt.robust&&rtk->tdcp_sol.mode==1&&rtk->tdcp_sol.n_used>=5&&
-        rtk->tdcp_sol.rms<0.04&&norm(rtk->tdcp_hist.rr,3)>RE_WGS84/2.0) {
-        double z_tdcp[3],dz[3];
+        rtk->tdcp_sol.rms<0.04&&fabs(tt)>=0.05) {
+        double v_tdcp[3],dv[3];
         double *Ht,*Rt,vt[3];
         for (i=0;i<3;i++) {
-            z_tdcp[i]=rtk->tdcp_hist.rr[i]+rtk->tdcp_sol.dr[i];
-            dz[i]=z_tdcp[i]-rtk->x[i];
+            v_tdcp[i]=rtk->tdcp_sol.dr[i]/tt;
+            dv[i]=v_tdcp[i]-rtk->x[3+i];
         }
-        if ((rtk->opt.env_adapt&&rtk->env.mode!=ENV_OPENSKY)||norm(dz,3)>0.15) {
+        if (norm(dv,3)>0.25) {
+            double inv_tt2=1.0/SQR(tt);
             Ht=zeros(rtk->nx,3); Rt=zeros(3,3);
             for (i=0;i<3;i++) {
-                vt[i]=dz[i];
-                Ht[i+i*rtk->nx]=1.0;
+                vt[i]=dv[i];
+                Ht[(3+i)+i*rtk->nx]=1.0;
                 for (j=0;j<3;j++) {
-                    Rt[i+j*3]=rtk->tdcp_sol.cov[i+j*3]+(i==j?SQR(0.02):0.0);
+                    Rt[i+j*3]=rtk->tdcp_sol.cov[i+j*3]*inv_tt2+
+                              (i==j?SQR(0.05/fabs(tt)):0.0);
                 }
             }
             filter(rtk->x,rtk->P,Ht,vt,Rt,rtk->nx,3);
@@ -1608,7 +1610,7 @@ static int ddres(rtk_t *rtk, const obsd_t *obs, double dt, const double *x,
 
                 /* open up outlier threshold if one of the phase biases was just initialized */
                 double threshadj = 1;
-                if (opt->mode > PMODE_DGPS) {
+                if (opt->mode > PMODE_DGPS && !code) {
                   // Open up outlier threshold if one of the phase biases was just initialized.
                   int ii = IB(sat[i], frq, opt);
                   int jj = IB(sat[j], frq, opt);
@@ -2127,6 +2129,16 @@ static void flush_holdamb(rtk_t *rtk)
             rtk->P[ib+ib*nx]=var_rst;
         }
     }
+    if (rtk->opt.robust) {
+        for (i=0;i<3;i++) {
+            if (rtk->P[i+i*nx]<SQR(1.0)) {
+                for (j=0;j<nx;j++) {
+                    if (j!=i) rtk->P[i+j*nx]=rtk->P[j+i*nx]=0.0;
+                }
+                rtk->P[i+i*nx]=SQR(1.0);
+            }
+        }
+    }
     for (i=0;i<3;i++) rtk->hold_prev_xa[i]=0.0;
 }
 /* Mahalanobis consistency check between two 3D ECEF positions ---------------*/
@@ -2566,7 +2578,7 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
 {
     prcopt_t *opt=&rtk->opt;
     int i,j,nb,nb1,nb_eff,info,nx=rtk->nx,na=rtk->na;
-    double *DP,*y,*b,*db,*Qb,*Qb_inv,*Qab,*QQ,s[2],bsr=0.0;
+    double *DP,*y,*b,*db,*Qb,*Qb_s,*Qb_inv,*Qab,*QQ,s[2],bsr=0.0;
     int *ix;
     double coeff[3];
 
@@ -2581,8 +2593,9 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
     ix=imat(nx,2);
     nb=ddidx(rtk,ix,gps,glo,sbs);
 
-    /* count unique sats used for AR on at least one frequency */
-    int ns=0,f;
+    /* count unique sats and independent non-reference DD geometries for AR */
+    int ns=0,f,n_indep_sv=0;
+    unsigned char nonref_seen[MAXSAT]={0};
     for (i=0;i<MAXSAT;i++) {
         for (f=0;f<NF(opt);f++) {
             if (rtk->ssat[i].fix[f]==2) {
@@ -2591,20 +2604,28 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
             }
         }
     }
+    for (i=0;i<nb;i++) {
+        int sat_nr=((ix[i*2+1]-na)%MAXSAT)+1;
+        if (sat_nr>=1&&sat_nr<=MAXSAT&&!nonref_seen[sat_nr-1]) {
+            nonref_seen[sat_nr-1]=1;
+            n_indep_sv++;
+        }
+    }
     int minfix_sats=(opt->env_adapt&&rtk->env.mode!=ENV_OPENSKY)?
                     MAX(opt->minfixsats,5):opt->minfixsats;
+    int min_dd_sv=MAX(minfix_sats-1,3);
     rtk->ar_diag.nb=nb;
     rtk->ar_diag.ns=ns;
-    if (nb<=0||ns<minfix_sats) {
-        errmsg(rtk,"not enough valid sats for AR: ns=%d min=%d\n",
-               ns,minfix_sats);
+    if (nb<3||ns<minfix_sats||n_indep_sv<min_dd_sv) {
+        errmsg(rtk,"not enough valid sats for AR: ns=%d nb=%d indep=%d min=%d\n",
+               ns,nb,n_indep_sv,minfix_sats);
         free(ix);
         return -1; /* flag abort */
     }
     rtk->nb_ar=nb;
     /* nx=# of float states, na=# of fixed states, nb=# of double-diff phase biases */
     y=mat(nb,1); DP=mat(nb,nx-na); b=mat(nb,2); db=mat(nb,1);
-    Qb=mat(nb,nb); Qb_inv=mat(nb,nb);
+    Qb=mat(nb,nb); Qb_s=mat(nb,nb); Qb_inv=mat(nb,nb);
     Qab=mat(na,nb); QQ=mat(na,nb);
 
     /* phase-bias covariance (Qb) and real-parameters to bias covariance (Qab) */
@@ -2629,6 +2650,14 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
     trace(3,"Qb*1000=  "); tracemat(3,QQb,1,nb,7,4);
 #endif
 
+    /* Regularize search covariance diagonal against high-rate (5 Hz) multipath collapse */
+    matcpy(Qb_s,Qb,nb,nb);
+    if (opt->robust||opt->env_adapt) {
+        double sig_mp=(opt->env_adapt&&rtk->env.mode!=ENV_OPENSKY)?0.030:0.022;
+        double var_mp=SQR(sig_mp);
+        for (i=0;i<nb;i++) Qb_s[i+i*nb]+=var_mp;
+    }
+
     /* lambda/mlambda integer least-square estimation with BSR (Phase 6C cascade if long baseline) */
     nb_eff=nb;
     info=1;
@@ -2636,14 +2665,14 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
         norm(rtk->rb,3)>1e5) {
         double dr_b[3];
         if (baseline(rtk->x,rtk->rb,dr_b)>=10000.0) {
-            if (cascade_ewl_wl_ar(rtk,ix,nb,y,Qb,b,s,&bsr,&nb_eff)) {
+            if (cascade_ewl_wl_ar(rtk,ix,nb,y,Qb_s,b,s,&bsr,&nb_eff)) {
                 info=0;
             }
         }
     }
     if (info) {
         nb_eff=nb;
-        info=lambda_ex(nb,2,y,Qb,b,s,&bsr);
+        info=lambda_ex(nb,2,y,Qb_s,b,s,&bsr);
     }
     if (!info) {
         trace(3,"N(1)=     "); tracemat(3,b   ,1,nb,7,2);
@@ -2674,7 +2703,7 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
         if (nb>=3&&s[0]>0.0&&bsr<0.995) {
             rtk->sol.thres=(float)MAX(rtk->sol.thres,3.0);
         }
-        if (opt->env_adapt&&(rtk->env.mode==ENV_CANOPY||rtk->env.mode==ENV_URBAN_MIXED)) {
+        if (opt->env_adapt&&rtk->env.mode!=ENV_OPENSKY) {
             rtk->sol.thres=(float)MAX(rtk->sol.thres,3.5);
         }
         rtk->ar_diag.ratio=rtk->sol.ratio;
@@ -2686,7 +2715,9 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
         if (s[0]<=0.0||s[1]/s[0]>=rtk->sol.thres) {
 
             /* Bootstrapped Success Rate gate */
-            if (nb>=3&&s[0]>0.0&&bsr<0.985&&(s[1]/s[0])<MAX(rtk->sol.thres*2.0,10.0)) {
+            if (nb>=3&&s[0]>0.0&&
+                (((opt->env_adapt&&(nb<6||rtk->env.mode!=ENV_OPENSKY))&&bsr<0.88)||
+                 (bsr<0.985&&(s[1]/s[0])<MAX(rtk->sol.thres*2.0,10.0)))) {
                 errmsg(rtk,"ambiguity BSR gate failed (nb=%d bsr=%.4f ratio=%.2f)\n",
                        nb,bsr,s[1]/s[0]);
                 rtk->sol.ratio=0.0f;
@@ -2759,7 +2790,7 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
         nb=0;
     }
     free(ix);
-    free(y); free(DP); free(b); free(db); free(Qb); free(Qb_inv); free(Qab); free(QQ);
+    free(y); free(DP); free(b); free(db); free(Qb); free(Qb_s); free(Qb_inv); free(Qab); free(QQ);
 
     return nb; /* number of ambiguities */
 }
@@ -3477,8 +3508,10 @@ static int relpos(rtk_t *rtk, const obsd_t *obs, int nu, int nr,
         rtk->nfix=0;
         rtk->hold_stab_cnt=0;
         if (rtk->holdamb) {
+            int max_hfail=(rtk->opt.robust&&fabs(rtk->tt)>0.0)?
+                          MAX(5,(int)ROUND(3.0/MAX(fabs(rtk->tt),0.1))):5;
             rtk->hold_fail_cnt+=(float_chi2>25.0)?2:1;
-            if (rtk->hold_fail_cnt>=5) {
+            if (rtk->hold_fail_cnt>=max_hfail) {
                 flush_holdamb(rtk);
             }
         }

@@ -240,8 +240,21 @@ extern double sat_qual_ref_score(int sat, gtime_t time, const nav_t *nav,
     score *= SQR(info.hw_factor);
 
     if (ssat && frq >= 0 && frq < NFREQ) {
+        double snr_r = (double)ssat->snr_rover[frq];
+        double snr_b = (double)ssat->snr_base[frq];
         emp = (ssat->emp_var > 1.0) ? ssat->emp_var : 1.0;
         score *= emp;
+        if (snr_r > 0.0 && snr_r < 40.0) {
+            double db_def = MIN(40.0 - snr_r, 20.0);
+            score *= pow(10.0, 0.1 * db_def);
+        }
+        if (snr_b > 0.0 && snr_b < 36.0) {
+            double db_def = MIN(36.0 - snr_b, 15.0);
+            score *= pow(10.0, 0.05 * db_def);
+        }
+        if (ssat->nlos_var[frq] > 1.0f) {
+            score *= MIN((double)ssat->nlos_var[frq], 16.0);
+        }
         lock = ssat->lock[frq];
         rejc = (int)ssat->rejc[frq];
         if (lock >= 20) score *= 0.85;
