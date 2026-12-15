@@ -738,6 +738,9 @@ static void *rtksvrthread(void *arg)
             if (svr->raw[0].rf_mon.nblocks>0) {
                 svr->rtk.rf_mon=svr->raw[0].rf_mon;
             }
+            if (svr->raw[0].nav_sig.time.time>0) {
+                svr->nav.nav_sig=svr->raw[0].nav_sig;
+            }
             if (svr->raw[0].gal_ewss.valid) {
                 svr->rtk.ewss=svr->raw[0].gal_ewss;
                 gal_ewss_geofence(&svr->rtk.ewss,svr->rtk.sol.rr);

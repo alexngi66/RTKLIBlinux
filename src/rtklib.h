@@ -871,6 +871,14 @@ typedef struct {        /* SSR correction type */
     uint8_t update;     /* update flag (0:no update,1:update) */
 } ssr_t;
 
+typedef struct {        /* receiver per-satellite signal quality (e.g. UBX-NAV-SIG) */
+    gtime_t time;       /* measurement epoch (GPST) */
+    float pr_res[MAXSAT];   /* best per-sat pseudorange residual (m) */
+    uint8_t qual[MAXSAT];   /* signal quality indicator (0..7) */
+    uint8_t pr_used[MAXSAT];/* 1 if receiver used PR in internal PVT */
+    uint8_t valid[MAXSAT];  /* 1 if valid for this sat */
+} rcv_navsig_t;
+
 typedef struct {        /* navigation data type */
     int n,nmax;         /* number of broadcast ephemeris */
     int ng,ngmax;       /* number of glonass ephemeris */
@@ -908,6 +916,7 @@ typedef struct {        /* navigation data type */
     dgps_t dgps[MAXSAT]; /* DGPS corrections */
     ssr_t ssr[MAXSAT];  /* SSR corrections */
     uint8_t osnma_auth[MAXSAT]; /* Phase 7B Galileo OSNMA auth state (AUTH_*) */
+    rcv_navsig_t nav_sig; /* latest receiver per-satellite signal quality */
 } nav_t;
 
 typedef struct {        /* station parameter type */
@@ -1456,6 +1465,7 @@ typedef struct {        /* receiver raw data control type */
     gal_inav_osnma_t gal_osnma;   /* latest verified Galileo E1-B I/NAV + OSNMA */
     uint32_t osnma_frame_cnt;     /* total CRC-valid E1-B I/NAV frames */
     rcv_rf_mon_t rf_mon;          /* latest RF monitor telemetry */
+    rcv_navsig_t nav_sig;         /* latest UBX-NAV-SIG signal quality */
     rcv_cor_stat_t cor_stat;      /* latest correction status telemetry */
     void *gal_osnma_ctx;          /* Phase 7B Galileo OSNMA state machine context */
     gal_ewss_alert_t gal_ewss;    /* Phase 7C latest decoded Galileo EWSS alert */

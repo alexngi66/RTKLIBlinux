@@ -536,7 +536,12 @@ static double varerr(int sat, int sys, double el, double snr_rover, double snr_b
     }
     if (ssat&&opt->env_adapt&&ssat->nlos_var[frq]>1.0f) {
         if (code) var*=(double)ssat->nlos_var[frq];
-        else if (snr_rover<36.0) var*=MIN(sqrt((double)ssat->nlos_var[frq]),2.0);
+        else if (snr_rover<36.0) {
+            var*=MIN(sqrt((double)ssat->nlos_var[frq]),2.5);
+        }
+        else if (ssat->nlos_var[frq]>=3.0f) {
+            var*=MIN(sqrt((double)ssat->nlos_var[frq]/2.0),2.0);
+        }
     }
 
     var*=(opt->ionoopt==IONOOPT_IFLC)?SQR(3.0):1.0;
@@ -2796,6 +2801,60 @@ static int resamb_LAMBDA(rtk_t *rtk, double *bias, double *xa,int gps,int glo,in
 }
 
 /* resolve integer ambiguity by LAMBDA using partial fix techniques and multiple attempts -----------------------*/
+/* select worst-ranked eligible satellite for Partial AR exclusion ----------*/
+static int select_worst_ar_sat(const rtk_t *rtk, const int *sat, int nf, int ns,
+                               const int *already_excl, int n_excl, double *bad_out)
+{
+    int i, f, k, excsat = 0;
+    double max_bad = -1.0;
+
+    for (i = 0; i < ns; i++) {
+        int s = sat[i], elig = 0, skip = 0, rejc_sum = 0;
+        double bad = 0.0, max_p = 0.0, max_res = 0.0, min_snr = 99.0, max_nlos = 1.0;
+
+        for (k = 0; k < n_excl; k++) {
+            if (already_excl[k] == s) {
+                skip = 1;
+                break;
+            }
+        }
+        if (skip) continue;
+
+        for (f = 0; f < nf; f++) {
+            if (rtk->ssat[s - 1].vsat[f] && rtk->ssat[s - 1].lock[f] >= 0 &&
+                rtk->ssat[s - 1].azel[1] >= rtk->opt.elmin) {
+                int ib = IB(s, f, &rtk->opt);
+                double sinel = MAX(sin(rtk->ssat[s - 1].azel[1]), 0.1);
+                double sig_b = sqrt(MAX(rtk->P[ib + ib * rtk->nx], 0.0)) / sinel;
+                double snr = rtk->ssat[s - 1].snr_rover[f];
+                if (sig_b > max_p) max_p = sig_b;
+                if (fabs(rtk->ssat[s - 1].resc[f]) > max_res) max_res = fabs(rtk->ssat[s - 1].resc[f]);
+                if (snr > 0.0 && snr < min_snr) min_snr = snr;
+                if (rtk->opt.env_adapt && (double)rtk->ssat[s - 1].nlos_var[f] > max_nlos) {
+                    max_nlos = (double)rtk->ssat[s - 1].nlos_var[f];
+                }
+                rejc_sum += rtk->ssat[s - 1].rejc[f];
+                elig = 1;
+            }
+        }
+        if (!elig) continue;
+        bad = max_p + max_res * 50.0 + (min_snr < 35.0 ? (35.0 - min_snr) * 0.15 : 0.0) +
+              (rejc_sum > 0 ? 1.5 : 0.0) +
+              (max_nlos > 1.0 ? sqrt(max_nlos - 1.0) * 1.2 : 0.0);
+        if (rtk->opt.longbase_ar && rtk->opt.ionoopt == IONOOPT_EST) {
+            int ii_idx = II(s, &rtk->opt);
+            bad += sqrt(MAX(rtk->P[ii_idx + ii_idx * rtk->nx], 0.0)) * 2.0;
+        }
+        if (s == rtk->excsat) bad *= 0.5;
+        if (bad > max_bad) {
+            max_bad = bad;
+            excsat = s;
+        }
+    }
+    if (bad_out) *bad_out = max_bad;
+    return excsat;
+}
+/* resolve integer ambiguity by LAMBDA using partial fix techniques and multiple attempts -----------------------*/
 static int manage_amb_LAMBDA(rtk_t *rtk, double *bias, double *xa, const int *sat, int nf, int ns)
 {
     int gps1=-1,glo1=-1,sbas1=-1,gps2,glo2,sbas2,nb,rerun,dly;
@@ -2832,38 +2891,7 @@ static int manage_amb_LAMBDA(rtk_t *rtk, double *bias, double *xa, const int *sa
     if (rtk->sol.prev_ratio2<rtk->sol.thres&&nbsat>=rtk->opt.mindropsats) {
       /* Quality-sorted Partial AR: exclude highest-badness satellite */
       double max_bad=-1.0;
-      for (int i=0;i<ns;i++) {
-        int s=sat[i];
-        int elig=0;
-        double bad=0.0,max_p=0.0,max_res=0.0,min_snr=99.0;
-        int rejc_sum=0;
-        for (int f=0;f<nf;f++) {
-          if (rtk->ssat[s-1].vsat[f]&&rtk->ssat[s-1].lock[f]>=0&&
-              rtk->ssat[s-1].azel[1]>=rtk->opt.elmin) {
-            int ib=IB(s,f,&rtk->opt);
-            double sinel=MAX(sin(rtk->ssat[s-1].azel[1]),0.1);
-            double sig_b=sqrt(MAX(rtk->P[ib+ib*rtk->nx],0.0))/sinel;
-            double snr=rtk->ssat[s-1].snr_rover[f];
-            if (sig_b>max_p) max_p=sig_b;
-            if (fabs(rtk->ssat[s-1].resc[f])>max_res) max_res=fabs(rtk->ssat[s-1].resc[f]);
-            if (snr>0.0&&snr<min_snr) min_snr=snr;
-            rejc_sum+=rtk->ssat[s-1].rejc[f];
-            elig=1;
-          }
-        }
-        if (!elig) continue;
-        bad=max_p+max_res*50.0+(min_snr<35.0?(35.0-min_snr)*0.15:0.0)+
-            (rejc_sum>0?1.5:0.0);
-        if (rtk->opt.longbase_ar&&rtk->opt.ionoopt==IONOOPT_EST) {
-            int ii_idx=II(s,&rtk->opt);
-            bad+=sqrt(MAX(rtk->P[ii_idx+ii_idx*rtk->nx],0.0))*2.0;
-        }
-        if (s==rtk->excsat) bad*=0.5;
-        if (bad>max_bad) {
-          max_bad=bad;
-          excsat=s;
-        }
-      }
+      excsat = select_worst_ar_sat(rtk, sat, nf, ns, NULL, 0, &max_bad);
       if (excsat) {
         for (int f = 0; f < nf; f++) {
           lockc[f] = rtk->ssat[excsat - 1].lock[f];
@@ -2894,6 +2922,48 @@ static int manage_amb_LAMBDA(rtk_t *rtk, double *bias, double *xa, const int *sa
         nb=resamb_LAMBDA(rtk,bias,xa,gps1,glo1,sbas1);
         if (nb<=0||rtk->sol.ratio<rtk->sol.thres) {
             for (int f=0;f<nf;f++) rtk->ssat[s_bad-1].lock[f]=lock_bad[f];
+        }
+    }
+    /* Iterative multi-satellite Partial AR fallback for multi-outlier walls */
+    if (rtk->opt.robust && (nb <= 1 || rtk->sol.ratio < rtk->sol.thres)) {
+        int par_excl[3] = {0}, par_lock[3][NFREQ], n_par = 0, par_ok = 0;
+        int all_excl[4] = {0}, n_all_excl = 0;
+        int n_base_excl = excsat ? 1 : 0;
+        int max_total_drop = 3;
+        int min_keep = MAX(rtk->opt.minfixsats + 2, 6);
+        int prev_nb = nb;
+        float prev_ratio = rtk->sol.ratio;
+        double bad_drop = 0.0;
+
+        if (excsat) all_excl[n_all_excl++] = excsat;
+        while ((n_base_excl + n_par) < max_total_drop &&
+               (nbsat - n_base_excl - n_par) > min_keep) {
+            int s_drop = select_worst_ar_sat(rtk, sat, nf, ns, all_excl, n_all_excl, &bad_drop);
+            double req_ratio;
+            if (s_drop <= 0 || bad_drop <= 1.5) break;
+            for (int f = 0; f < nf; f++) {
+                par_lock[n_par][f] = rtk->ssat[s_drop - 1].lock[f];
+                rtk->ssat[s_drop - 1].lock[f] = -rtk->nb_ar;
+            }
+            par_excl[n_par++] = s_drop;
+            if (n_all_excl < 4) all_excl[n_all_excl++] = s_drop;
+            trace(3, "AR: multi-PAR exclude sat %d (bad=%.2f, drop=%d)\n",
+                  s_drop, bad_drop, n_base_excl + n_par);
+            nb = resamb_LAMBDA(rtk, bias, xa, gps1, glo1, sbas1);
+            req_ratio = rtk->sol.thres * (1.0 + 0.5 * (double)(n_base_excl + n_par));
+            if (nb > 1 && rtk->sol.ratio >= req_ratio) {
+                par_ok = 1;
+                break;
+            }
+        }
+        if (n_par > 0 && !par_ok) {
+            for (int k = 0; k < n_par; k++) {
+                for (int f = 0; f < nf; f++) {
+                    rtk->ssat[par_excl[k] - 1].lock[f] = par_lock[k][f];
+                }
+            }
+            nb = prev_nb;
+            rtk->sol.ratio = prev_ratio;
         }
     }
     float ratio1=rtk->sol.ratio;

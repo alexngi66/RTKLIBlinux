@@ -87,6 +87,7 @@
 
 #define ID_NAVSOL   0x0106      /* ubx message id: nav solution info */
 #define ID_NAVTIME  0x0120      /* ubx message id: nav time gps */
+#define ID_NAVSIG   0x0143      /* ubx message id: signal information */
 #define ID_RXMRAW   0x0210      /* ubx message id: raw measurement data */
 #define ID_RXMSFRB  0x0211      /* ubx message id: subframe buffer */
 #define ID_RXMSFRBX 0x0213      /* ubx message id: raw subframe data */
@@ -1624,6 +1625,58 @@ static int decode_rxmcor(raw_t *raw)
     raw->cor_stat.count++;
     return 0;
 }
+/* decode UBX-NAV-SIG: per-signal quality and pseudorange residual -----------*/
+static int decode_navsig(raw_t *raw)
+{
+    uint8_t *p=raw->buff+6;
+    int i,nsigs,week=0;
+    double itow,t;
+
+    if (raw->len<16) {
+        trace(2,"ubx navsig length error: len=%d\n",raw->len);
+        return -1;
+    }
+    nsigs=U1(p+5);
+    if (raw->len<16+16*nsigs) {
+        trace(2,"ubx navsig block length error: len=%d nsigs=%d\n",raw->len,nsigs);
+        return -1;
+    }
+    if (raw->time.time==0) return 0;
+
+    itow=U4(p)*1e-3;
+    t=time2gpst(raw->time,&week);
+    if      (itow<t-302400.0) week++;
+    else if (itow>t+302400.0) week--;
+
+    memset(raw->nav_sig.valid,0,sizeof(raw->nav_sig.valid));
+    raw->nav_sig.time=gpst2time(week,itow);
+
+    for (i=0;i<nsigs;i++) {
+        uint8_t *b=p+8+16*i;
+        int sys=ubx_sys(U1(b));
+        int prn,sat,qual,pr_used;
+        uint16_t flags;
+        float pr_res;
+
+        if (!sys) continue;
+        prn=U1(b+1)+(sys==SYS_QZS?192:0);
+        if (!(sat=satno(sys,prn))) continue;
+        pr_res=(float)((int16_t)U2(b+4)*0.1);
+        qual=U1(b+7);
+        flags=U2(b+10);
+        pr_used=(uint8_t)((flags>>3)&1);
+        if (qual<4) continue;
+
+        if (!raw->nav_sig.valid[sat-1]||
+            fabsf(pr_res)<fabsf(raw->nav_sig.pr_res[sat-1])) {
+            raw->nav_sig.pr_res[sat-1]=pr_res;
+            raw->nav_sig.qual[sat-1]=(uint8_t)qual;
+            raw->nav_sig.pr_used[sat-1]=(uint8_t)pr_used;
+            raw->nav_sig.valid[sat-1]=1;
+        }
+    }
+    return 0;
+}
 
 /* decode ublox raw message --------------------------------------------------*/
 static int decode_ubx(raw_t *raw)
@@ -1645,6 +1698,7 @@ static int decode_ubx(raw_t *raw)
         case ID_RXMCOR  : return decode_rxmcor  (raw);
         case ID_NAVSOL  : return decode_navsol  (raw);
         case ID_NAVTIME : return decode_navtime (raw);
+        case ID_NAVSIG  : return decode_navsig  (raw);
         case ID_TRKMEAS : return decode_trkmeas (raw);
         case ID_TRKD5   : return decode_trkd5   (raw);
         case ID_TRKSFRBX: return decode_trksfrbx(raw);
