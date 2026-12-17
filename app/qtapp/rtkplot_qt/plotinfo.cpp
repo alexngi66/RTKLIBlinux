@@ -18,7 +18,8 @@
 void Plot::updateStatusBarInformation()
 {
     int showObs = (PLOT_OBS <= plotType && plotType <= PLOT_DOP) ||
-                   plotType == PLOT_SNR || plotType == PLOT_SNRE || plotType == PLOT_MPS || plotType == PLOT_IONOS;
+                   plotType == PLOT_SNR || plotType == PLOT_SNRE ||
+                   plotType == PLOT_MPS || plotType == PLOT_MPH || plotType == PLOT_IONOS;
 
     trace(3, "updateStatusBarInformation:\n");
 
@@ -78,7 +79,7 @@ void Plot::updateTimeObservation()
         } else if (plotType <= PLOT_SKY && ui->cBObservationType->currentIndex() == 0) {
             msg += QStringLiteral("NSAT = %1 ").arg(nsat);
             legend = simulatedObservation ? legend_sys : legend_freqs;
-        } else if (plotType == PLOT_MPS) {
+        } else if (plotType == PLOT_MPS || plotType == PLOT_MPH) {
             msg += QStringLiteral("NSAT = %1 ").arg(nsat);
             legend = legend_mp;
         } else if (plotType == PLOT_IONOS) {
@@ -186,7 +187,7 @@ void Plot::updateInfoObservation()
             legend = legend_dop;
         } else if (plotType <= PLOT_SKY && ui->cBObservationType->currentIndex() == 0) {
             legend = simulatedObservation ? legend_sys : legend_freqs;
-        } else if (plotType == PLOT_MPS) {
+        } else if (plotType == PLOT_MPS || plotType == PLOT_MPH) {
             legend = legend_mp;
         } else if (plotType == PLOT_IONOS) {
             legend = legend_iono;
@@ -293,6 +294,8 @@ void Plot::updatePlotTypeMenu()
 
     if (solutionStat[0].n > 0 || solutionStat[1].n > 0) {
         ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_SSKY]), PLOT_SSKY);
+        ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_RSKY]), PLOT_RSKY);
+        ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_RSH]), PLOT_RSH);
         ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_SDOP]), PLOT_SDOP);
         ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_RES]), PLOT_RES);
         ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_RESE]), PLOT_RESE);
@@ -308,6 +311,7 @@ void Plot::updatePlotTypeMenu()
         ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_SNR]), PLOT_SNR);
         ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_SNRE]), PLOT_SNRE);
         ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_MPS]), PLOT_MPS);
+        ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_MPH]), PLOT_MPH);
         ui->cBPlotTypeSelection->addItem(tr(PTypes[PLOT_IONOS]), PLOT_IONOS);
     }
 
@@ -409,9 +413,11 @@ void Plot::updateObservationType()
     ui->cBObservationTypeSNR->clear();
     ui->cBObservationType->addItem(tr("ALL"));
 
+    static const char *slotLabels[] = {"L1", "L2", "L5/B2a", "L6/B3", "B1C", "B2ab"};
     for (i = 0; i < NFREQ; i++) {
-        ui->cBObservationType->addItem(QStringLiteral("L%1").arg(i+1), i+1);
-        ui->cBObservationTypeSNR->addItem(QStringLiteral("L%1").arg(i+1), i+1);
+        QString lbl = i < 6 ? QString::fromLatin1(slotLabels[i]) : QStringLiteral("L%1").arg(i + 1);
+        ui->cBObservationType->addItem(lbl, i + 1);
+        ui->cBObservationTypeSNR->addItem(lbl, i + 1);
     }
     for (i = 0; i < n; i++) {
         ui->cBObservationType->addItem(QStringLiteral("L%1").arg(codes[i]), QString(codes[i]));
@@ -453,8 +459,7 @@ void Plot::updatePoint(int x, int y)
 
             msg = latLonString(pos, 8);
         }
-    } else if (plotType == PLOT_SKY || plotType == PLOT_SSKY || plotType == PLOT_MPS ||
-               plotType == PLOT_IONOS) { // sky-plot
+    } else if (isSkyPlotType(plotType)) { // sky-plot
         graphSky->getLimits(xl, yl);
         graphSky->toPos(p, q[0], q[1]);
         r = (xl[1] - xl[0] < yl[1] - yl[0] ? xl[1] - xl[0] : yl[1] - yl[0]) * 0.45;

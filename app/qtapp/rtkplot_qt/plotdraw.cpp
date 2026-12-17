@@ -73,7 +73,9 @@ void Plot::updateDisplay()
             case  PLOT_NSAT: drawNsat(c, level);   break;
             case  PLOT_OBS: drawObservation(c, level);   break;
             case  PLOT_SKY: drawSky(c, level);   break;
-            case  PLOT_SSKY: drawSolSky(c, level);   break;
+            case  PLOT_SSKY: drawSolSky(c, level, 0);   break;
+            case  PLOT_RSKY: drawSolSky(c, level, 1);   break;
+            case  PLOT_RSH:  drawResHeatmap(c, level);  break;
             case  PLOT_DOP: drawDop(c, level);   break;
             case  PLOT_SDOP: drawSolDop(c, level);   break;
             case  PLOT_RES: drawResidual(c, level);   break;
@@ -81,6 +83,7 @@ void Plot::updateDisplay()
             case  PLOT_SNR: drawSnr(c, level);   break;
             case  PLOT_SNRE: drawSnrE(c, level);   break;
             case  PLOT_MPS: drawMpSky(c, level);   break;
+            case  PLOT_MPH: drawMpHeatmap(c, level); break;
             case  PLOT_IONOS: drawIonoSky(c, level);   break;
         }
 
@@ -1152,20 +1155,19 @@ void Plot::generateObservationSlips(int *LLI)
                     prev_gf[obs->sat-1][j] = gf;
                 }
             } else {
-                if (strcmp(obstype.typeName(), "int") == 0) {  // frequency selected
-                    k = obstype.toInt();
-                    j = k > 2 ? k - 3 : k - 1;  /* L1,L2,L5,L6 ... */
-                } else {  // code selected
-                    for (j = 0; j < NFREQ + NEXOBS; j++) {
-                        if (!strcmp(code2obs(obs->code[j]), qPrintable(obstype.toString()))) break;
-                    }
-                    if (j >= NFREQ + NEXOBS) continue;
-                }
+                j = resolveObsSlot(obs, obstype);
+                if (j < 0) continue;
 
                 LLI[i] = obs->LLI[j] & 2;
                 k = (j == 0) ? 1 : 0;  // selected reference for geometry-free solution
-
-                if ((freq1 = sat2freq(obs->sat, obs->code[k], navigation)) == 0.0) continue;
+                if ((freq1 = sat2freq(obs->sat, obs->code[k], navigation)) == 0.0) {
+                    for (int alt = 0; alt < NFREQ + NEXOBS; alt++) {
+                        if (alt == j) continue;
+                        freq1 = sat2freq(obs->sat, obs->code[alt], navigation);
+                        if (freq1 != 0.0 && obs->L[alt] != 0.0) { k = alt; break; }
+                    }
+                }
+                if (freq1 == 0.0) continue;
                 if ((freq2 = sat2freq(obs->sat, obs->code[j], navigation)) == 0.0) continue;
 
                 gf = CLIGHT * (obs->L[k] / freq1-obs->L[j] / freq2);
@@ -1179,15 +1181,8 @@ void Plot::generateObservationSlips(int *LLI)
                     LLI[i] |= obs->LLI[j];
 
             } else {
-                if (strcmp(obstype.typeName(), "int") == 0) {  // frequency selected
-                    k = obstype.toInt();
-                    j = k > 2 ? k - 3 : k - 1;  /* L1,L2,L5,L6 ... */
-                } else {  // code selected
-                    for (j = 0; j < NFREQ + NEXOBS; j++)
-                        if (!strcmp(code2obs(obs->code[j]), qPrintable(obstype.toString()))) break;
-
-                    if (j >= NFREQ + NEXOBS) continue;
-                }
+                j = resolveObsSlot(obs, obstype);
+                if (j < 0) continue;
                 LLI[i] = obs->LLI[j];
             }
         }
@@ -1397,33 +1392,9 @@ void Plot::drawSky(QPainter &c, int level)
                     if (obs->L[j] == 0.0) s += "-";
                     else s += QString::number(obs->LLI[j]);
                 }
-            } else if (strcmp(obstype.typeName(), "int") == 0) {  // frequency
-                freq = obstype.toInt();
-                freq -= freq > 2 ? 2 : 0;  /* L1,L2,L5,L6 ... */
-
-                if (!obs->code[freq-1]) continue;
-
-                s += QStringLiteral("%1  %2 %3 %4  ").arg(code2obs(obs->code[freq - 1]), 3).arg(
-                    obs->P[freq - 1] == 0.0 ? "-" : "C",
-                    obs->L[freq - 1] == 0.0 ? "-" : "L",
-                    obs->D[freq - 1] == 0.0 ? "-" : "D");
-
-                // SNR
-                if (obs->P[freq - 1] == 0.0 && obs->L[freq - 1] == 0.0)
-                    s += "---- ";
-                else
-                    s += QStringLiteral("%1 ").arg(obs->SNR[freq - 1], 4, 'f', 1);
-
-                // LLI
-                if (obs->L[freq-1] == 0.0)
-                    s += " -";
-                else
-                    s += QString("%1").arg(obs->LLI[freq - 1], 2);
-
-            } else {  // code
-                for (j = 0; j < NFREQ + NEXOBS; j++)
-                    if (!strcmp(code2obs(obs->code[j]), qPrintable(obstype.toString()))) break;
-                if (j >= NFREQ + NEXOBS) continue;
+            } else {  // frequency slot or code
+                j = resolveObsSlot(obs, obstype);
+                if (j < 0 || !obs->code[j]) continue;
 
                 s += QStringLiteral("%1  %2 %3 %4 ").arg(code2obs(obs->code[j]), 3).arg(
                     obs->P[j] == 0.0 ? "-" : "C",
@@ -1638,33 +1609,9 @@ void Plot::drawSky(QPainter &c, int level)
                     if (obs->L[j] == 0.0) s += "-";
                     else s += QString::number(obs->LLI[j]);
                 }
-            } else if (strcmp(obstype.typeName(), "int") == 0) {  // frequency
-                freq = obstype.toInt();
-                freq -= freq > 2 ? 2 : 0;  /* L1,L2,L5,L6 ... */
-
-                if (!obs->code[freq-1]) continue;
-
-                s += QStringLiteral("%1  %2 %3 %4  ").arg(code2obs(obs->code[freq - 1]), 3).arg(
-                              obs->P[freq - 1] == 0.0 ? "-" : "C",
-                              obs->L[freq - 1] == 0.0 ? "-" : "L",
-                              obs->D[freq - 1] == 0.0 ? "-" : "D");
-
-                // SNR
-                if (obs->P[freq - 1] == 0.0 && obs->L[freq - 1] == 0.0)
-                    s += "---- ";
-                else
-                    s += QStringLiteral("%1 ").arg(obs->SNR[freq - 1], 4, 'f', 1);
-
-                // LLI
-                if (obs->L[freq-1] == 0.0)
-                    s += " -";
-                else
-                    s += QString("%1").arg(obs->LLI[freq - 1], 2);
-
-            } else {  // code
-                for (j = 0; j < NFREQ + NEXOBS; j++)
-                    if (!strcmp(code2obs(obs->code[j]), qPrintable(obstype.toString()))) break;
-                if (j >= NFREQ + NEXOBS) continue;
+            } else {  // frequency slot or code
+                j = resolveObsSlot(obs, obstype);
+                if (j < 0 || !obs->code[j]) continue;
 
                 s += QStringLiteral("%1  %2 %3 %4 ").arg(code2obs(obs->code[j]), 3).arg(
                                  obs->P[j] == 0.0 ? "-" : "C",
@@ -1698,9 +1645,9 @@ void Plot::drawSky(QPainter &c, int level)
         drawLabel(graphSky, c, p2, tr("No navigation data"), Graph::Alignment::Right, Graph::Alignment::Bottom);
     }
 }
-// Draw sky-plot --------------------------------------------------------------
-void Plot::drawSolSky(QPainter &c, int level) {
-  trace(3, "drawSolSky: level=%d\n", level);
+// Draw sky-plot (SNR or residual-colored) -----------------------------------
+void Plot::drawSolSky(QPainter &c, int level, int residualMode) {
+  trace(3, "drawSolSky: level=%d residualMode=%d\n", level, residualMode);
 
   uint8_t frq = ui->cBFrequencyType->currentIndex() + 1;
   int sel = !ui->btnSolution1->isChecked() && ui->btnSolution2->isChecked() ? 1 : 0;
@@ -1734,7 +1681,7 @@ void Plot::drawSolSky(QPainter &c, int level) {
       if (satelliteMask[solstat->sat - 1] || !satelliteSelection[solstat->sat - 1]) continue;
       if (solstat->frq != frq || solstat->el <= 0) continue;
 
-      QColor col = snrColor(solstat->snr);
+      QColor col = residualMode ? resColor(solstat->resc) : snrColor(solstat->snr);
       // Include satellites with invalid data but note this in the color.
       if ((solstat->flag & 0x20) == 0) col = plotOptDialog->getMarkerColor(0, 7);
       // Check against elevation mask.
@@ -1752,7 +1699,7 @@ void Plot::drawSolSky(QPainter &c, int level) {
 
       if ((x - xp) * (x - xp) + (y - yp) * (y - yp) >= xs * xs) {
         int siz = plotOptDialog->getPlotStyle() < 2 ? plotOptDialog->getMarkSize() : 1;
-        if (plotOptDialog->getPlotStyle() >= 2) col = plotOptDialog->getCColor(3);
+        if (plotOptDialog->getPlotStyle() >= 2 && !residualMode) col = plotOptDialog->getCColor(3);
         graphSky->drawMark(c, x, y, Graph::MarkerTypes::Dot, col, siz, 0);
         prevPoint[solstat->sat - 1][0] = x;
         prevPoint[solstat->sat - 1][1] = y;
@@ -1845,7 +1792,7 @@ void Plot::drawSolSky(QPainter &c, int level) {
       if (satelliteMask[solstat->sat - 1] || !satelliteSelection[solstat->sat - 1]) continue;
       if (solstat->frq != frq || solstat->el <= 0) continue;
 
-      QColor col = snrColor(solstat->snr);
+      QColor col = residualMode ? resColor(solstat->resc) : snrColor(solstat->snr);
       // Include satellites with invalid data but note this in the color.
       if ((solstat->flag & 0x20) == 0) col = plotOptDialog->getMarkerColor(0, 7);
       // Check against elevation mask.
@@ -2339,15 +2286,8 @@ void Plot::drawSnr(QPainter &c, int level)
                     if (obs->sat != sat) continue;
 
                     // find array index corresponding to the selected data
-                    if (strcmp(obstype.typeName(), "int") == 0) {
-                        int freq = obstype.toInt();
-                        idx = freq > 2 ? freq - 3 : freq - 1;
-                    } else {
-                        for (idx = 0; idx < NFREQ + NEXOBS; idx++) {
-                            if (!strcmp(code2obs(obs->code[idx]), qPrintable(obstype.toString()))) break;
-                        }
-                        if (idx >= NFREQ + NEXOBS) continue;
-                    }
+                    idx = resolveObsSlot(obs, obstype);
+                    if (idx < 0) continue;
                     if (obs->SNR[idx] <= 0.0) continue;  // skip negative SNR
 
                     // calculate position
@@ -2537,15 +2477,8 @@ void Plot::drawSnrE(QPainter &c, int level)
 
                 if (obs->sat != sat || elevation[j] <= 0.0) continue;
 
-                if (strcmp(obstype.typeName(), "int") == 0) {
-                    int freq = obstype.toInt();
-                    idx = freq > 2 ? freq-3 : freq-1;  /* L1,L2,L5,L6 ... */
-                } else {
-                    for (idx = 0; idx < NFREQ + NEXOBS; idx++) {
-                        if (!strcmp(code2obs(obs->code[idx]), qPrintable(obstype.toString()))) break;
-                    }
-                    if (idx >= NFREQ + NEXOBS) continue;
-                }
+                idx = resolveObsSlot(obs, obstype);
+                if (idx < 0) continue;
                 if (obs->SNR[idx] <= 0.0) continue;
 
                 x[0][n[0]] = x[1][n[1]] = elevation[j] * R2D;
@@ -2693,15 +2626,8 @@ void Plot::drawMpSky(QPainter &c, int level)
 
             if (obs->sat != sat || elevation[i] <= 0.0) continue;
 
-            if (strcmp(obstype.typeName(), "int") == 0) {
-                int freq = obstype.toInt();
-                idx = freq > 2 ? freq - 3 : freq - 1;  /* L1, L2, L5, L6 ... */
-            } else {
-                for (idx = 0; idx < NFREQ + NEXOBS; idx++) {
-                    if (!strcmp(code2obs(obs->code[idx]), qPrintable(obstype.toString()))) break;
-                }
-                if (idx >= NFREQ+NEXOBS) continue;
-            }
+            idx = resolveObsSlot(obs, obstype);
+            if (idx < 0) continue;
 
             // calculate position
             double x = radius * sin(azimuth[i]) * (1.0 - 2.0 * elevation[i] / PI);
@@ -2728,15 +2654,8 @@ void Plot::drawMpSky(QPainter &c, int level)
 
             if (satelliteMask[obs->sat-1] || !satelliteSelection[obs->sat-1] || elevation[i] <= 0.0) continue;
 
-            if (strcmp(obstype.typeName(), "int") == 0) {
-                int freq = obstype.toInt();
-                idx = freq > 2 ? freq - 3 : freq - 1;  /* L1,L2,L5,L6 ... */
-            } else {
-                for (idx = 0; idx < NFREQ + NEXOBS; idx++) {
-                    if (!strcmp(code2obs(obs->code[idx]), qPrintable(obstype.toString()))) break;
-                }
-                if (idx >= NFREQ + NEXOBS) continue;
-            }
+            idx = resolveObsSlot(obs, obstype);
+            if (idx < 0) continue;
             QColor col = mpColor(!multipath[idx] ? 0.0 : multipath[idx][i]);
             double x = radius * sin(azimuth[i]) * (1.0 - 2.0 * elevation[i] / PI);
             double y = radius * cos(azimuth[i]) * (1.0 - 2.0 * elevation[i] / PI);
@@ -2749,6 +2668,119 @@ void Plot::drawMpSky(QPainter &c, int level)
             graphSky->drawText(c, x, y, QString(id), plotOptDialog->getCColor(0), Graph::Alignment::Center, Graph::Alignment::Center, 0);
         }
     }
+}
+// draw 5x5 deg binned polar sky-grid heatmap -------------------------------
+void Plot::drawPolarHeatmap(QPainter &c, double radius, const double grid[18][72],
+                            const int cnt[18][72], double maxVal)
+{
+    double px[10], py[10];
+    double scale = maxVal > 1E-6 ? maxVal : 1.0;
+
+    for (int ei = 0; ei < 18; ei++) {
+        double r0 = radius * (1.0 - 2.0 * (ei * 5.0 * D2R) / PI);
+        double r1 = radius * (1.0 - 2.0 * ((ei + 1) * 5.0 * D2R) / PI);
+        for (int ai = 0; ai < 72; ai++) {
+            if (cnt[ei][ai] <= 0) continue;
+            double a0 = ai * 5.0 * D2R;
+            double a1 = (ai + 1) * 5.0 * D2R;
+            for (int k = 0; k < 4; k++) {
+                double a = a0 + (a1 - a0) * (k / 3.0);
+                px[k] = r0 * sin(a);
+                py[k] = r0 * cos(a);
+            }
+            for (int k = 0; k < 4; k++) {
+                double a = a1 - (a1 - a0) * (k / 3.0);
+                px[4 + k] = r1 * sin(a);
+                py[4 + k] = r1 * cos(a);
+            }
+            px[8] = px[0];
+            py[8] = py[0];
+            QColor col = heatColor(grid[ei][ai] / scale);
+            graphSky->drawPatch(c, px, py, 9, col, col, 0);
+        }
+    }
+}
+// draw binned MP sky-grid heatmap ------------------------------------------
+void Plot::drawMpHeatmap(QPainter &c, int level)
+{
+    QVariant obstype = ui->cBObservationTypeSNR->currentData();
+    double radius, xl[2], yl[2];
+    double grid[18][72] = {{0}};
+    int cnt[18][72] = {{0}};
+
+    trace(3, "drawMpHeatmap: level=%d\n", level);
+
+    if (!multipath[0])
+        updateMp();
+
+    graphSky->getLimits(xl, yl);
+    radius = qMin(xl[1] - xl[0], yl[1] - yl[0]) * 0.45;
+
+    if (ui->btnShowImage->isChecked())
+        drawSkyImage(c, level);
+
+    if (ui->btnSolution1->isChecked() && nObservation > 0 && !simulatedObservation) {
+        for (int i = 0; i < observation.n; i++) {
+            obsd_t *obs = observation.data + i;
+            if (satelliteMask[obs->sat - 1] || !satelliteSelection[obs->sat - 1] || elevation[i] <= 0.0) continue;
+            int idx = resolveObsSlot(obs, obstype);
+            if (idx < 0 || !multipath[idx] || multipath[idx][i] == 0.0) continue;
+
+            int ei = qBound(0, static_cast<int>((elevation[i] * R2D) / 5.0), 17);
+            double az = fmod(azimuth[i] * R2D + 360.0, 360.0);
+            int ai = qBound(0, static_cast<int>(az / 5.0), 71);
+            grid[ei][ai] += SQR(multipath[idx][i]);
+            cnt[ei][ai]++;
+        }
+        for (int ei = 0; ei < 18; ei++)
+            for (int ai = 0; ai < 72; ai++)
+                if (cnt[ei][ai] > 0) grid[ei][ai] = sqrt(grid[ei][ai] / cnt[ei][ai]);
+        drawPolarHeatmap(c, radius, grid, cnt, qMax(plotOptDialog->getMaxMP(), 0.5));
+    }
+
+    if (ui->btnShowSkyplot->isChecked())
+        graphSky->drawSkyPlot(c, 0.0, 0.0, plotOptDialog->getCColor(1), plotOptDialog->getCColor(2),
+                              plotOptDialog->getCColor(0), radius * 2.0);
+}
+// draw binned solution residual sky-grid heatmap ---------------------------
+void Plot::drawResHeatmap(QPainter &c, int level)
+{
+    uint8_t frq = ui->cBFrequencyType->currentIndex() + 1;
+    int sel = !ui->btnSolution1->isChecked() && ui->btnSolution2->isChecked() ? 1 : 0;
+    int sn = solutionStat[sel].n;
+    double radius, xl[2], yl[2];
+    double grid[18][72] = {{0}};
+    int cnt[18][72] = {{0}};
+
+    trace(3, "drawResHeatmap: level=%d\n", level);
+
+    graphSky->getLimits(xl, yl);
+    radius = qMin(xl[1] - xl[0], yl[1] - yl[0]) * 0.45;
+
+    if (ui->btnShowImage->isChecked())
+        drawSkyImage(c, level);
+
+    if ((ui->btnSolution1->isChecked() || ui->btnSolution2->isChecked()) && sn > 0) {
+        for (int i = 0; i < sn; i++) {
+            solstat_t *solstat = solutionStat[sel].data + i;
+            if (satelliteMask[solstat->sat - 1] || !satelliteSelection[solstat->sat - 1]) continue;
+            if (solstat->frq != frq || solstat->el <= 0.0) continue;
+
+            int ei = qBound(0, static_cast<int>((solstat->el * R2D) / 5.0), 17);
+            double az = fmod(solstat->az * R2D + 360.0, 360.0);
+            int ai = qBound(0, static_cast<int>(az / 5.0), 71);
+            grid[ei][ai] += SQR(solstat->resc);
+            cnt[ei][ai]++;
+        }
+        for (int ei = 0; ei < 18; ei++)
+            for (int ai = 0; ai < 72; ai++)
+                if (cnt[ei][ai] > 0) grid[ei][ai] = sqrt(grid[ei][ai] / cnt[ei][ai]);
+        drawPolarHeatmap(c, radius, grid, cnt, 0.05);
+    }
+
+    if (ui->btnShowSkyplot->isChecked())
+        graphSky->drawSkyPlot(c, 0.0, 0.0, plotOptDialog->getCColor(1), plotOptDialog->getCColor(2),
+                              plotOptDialog->getCColor(0), radius * 2.0);
 }
 // draw iono-skyplot ----------------------------------------------------------
 void Plot::drawIonoSky(QPainter &c, int level)

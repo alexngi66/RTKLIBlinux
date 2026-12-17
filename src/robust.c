@@ -858,6 +858,24 @@ extern void env_classify_epoch(env_state_t *env, ssat_t *ssat,
                 }
             }
         }
+        /* Receiver UBX-NAV-SIG multipath/quality telemetry when available */
+        if (nav && nav->nav_sig.time.time > 0 &&
+            fabs(timediff(obs[i].time, nav->nav_sig.time)) <= 5.0 &&
+            nav->nav_sig.valid[sat - 1]) {
+            double ns_scale = 1.0;
+            double r_ratio = fabs((double)nav->nav_sig.pr_res[sat - 1]) / 2.5;
+            if (r_ratio > 1.0) ns_scale *= MIN(r_ratio * r_ratio, 9.0);
+            if (nav->nav_sig.qual[sat - 1] < 5 || !nav->nav_sig.pr_used[sat - 1]) {
+                ns_scale *= 3.0;
+            }
+            if (ns_scale > 1.0) {
+                for (f = 0; f < nf; f++) {
+                    if (obs[i].P[f] == 0.0 && obs[i].L[f] == 0.0) continue;
+                    ssat[sat - 1].nlos_var[f] =
+                        (float)MIN((double)ssat[sat - 1].nlos_var[f] * ns_scale, 16.0);
+                }
+            }
+        }
 
         if (max_snr_sv > 0.0 && n_band_sv > 0) {
             double mean_snr_sv = sum_snr_sv / n_band_sv;

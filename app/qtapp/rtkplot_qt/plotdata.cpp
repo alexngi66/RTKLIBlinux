@@ -14,6 +14,7 @@
 #include <QDateTime>
 
 #include <locale.h>
+#include <vector>
 
 #include "rtklib.h"
 #include "plotmain.h"
@@ -998,9 +999,10 @@ void Plot::saveSnrMp(const QString &file)
 {
     QFile fp(file);
     QString obsType = ui->cBObservationTypeSNR->currentText();
+    QVariant obsVar = ui->cBObservationTypeSNR->currentData();
     gtime_t time;
     double tow;
-    char sat[8], tstr[40], code[64];
+    char sat[8], tstr[40];
     QString data, time_label;
     int i, j, k, week;
 
@@ -1017,7 +1019,6 @@ void Plot::saveSnrMp(const QString &file)
            .arg("AZ(deg)", 8).arg("EL(deg)", 8).arg("SNR(dBHz)", 9).arg(obsType + " MP(m)", 10);
     fp.write(data.toLatin1());
 
-    strncpy(code, qPrintable(obsType.mid(1)), 63);
     for (i = 0; i < MAXSAT; i++) {
         if (satelliteMask[i] || !satelliteSelection[i]) continue;
         satno2id(i + 1, sat);
@@ -1025,9 +1026,8 @@ void Plot::saveSnrMp(const QString &file)
         for (j = 0; j < observation.n; j++) {
             if (observation.data[j].sat != i + 1) continue;
 
-            for (k = 0; k < NFREQ + NEXOBS; k++)
-                if (strchr(code2obs(observation.data[j].code[k]), code[0])) break;
-            if (k >= NFREQ + NEXOBS) continue;
+            k = resolveObsSlot(observation.data + j, obsVar);
+            if (k < 0) continue;
 
             time = observation.data[j].time;
 
@@ -1289,28 +1289,41 @@ void Plot::updateMp()
     readWaitStart();
     showLegend(QStringList());
 
+    std::vector<int> ref1(observation.n, -1);
+    std::vector<int> ref2(observation.n, -1);
+
     int per_ = -1;
     for (int i = 0; i < observation.n; i++) {
         obsd_t *data = observation.data + i;
-        // Choose two frequencies to calculate reference I.
-        double freq1 = 0.0, freq2 = 0.0, I = 0.0;
+        // Choose widest-separation dual-frequency carrier pair for ionosphere estimate I.
+        int best_j = -1, best_k = -1;
+        double best_df = 0.0, best_f1 = 0.0, best_f2 = 0.0;
         for (int j = 0; j < NFREQ + NEXOBS; j++) {
-            freq1 = sat2freq(data->sat, data->code[j], navigation);
-            if (data->L[j] == 0.0 || freq1 == 0.0 ) continue;
+            double fj = sat2freq(data->sat, data->code[j], navigation);
+            if (data->L[j] == 0.0 || fj == 0.0) continue;
             for (int k = j + 1; k < NFREQ + NEXOBS; k++) {
-                freq2 = sat2freq(data->sat, data->code[k], navigation);
-                if (data->L[k] == 0.0 || freq2 == 0.0 || freq1 == freq2) continue;
-                I = -CLIGHT * (data->L[j] / freq1-data->L[k] / freq2) / (1.0 - SQR(freq1 / freq2));
-                break;
+                double fk = sat2freq(data->sat, data->code[k], navigation);
+                if (data->L[k] == 0.0 || fk == 0.0) continue;
+                double df = fabs(fj - fk);
+                if (df > best_df) {
+                    best_df = df;
+                    best_j = j;
+                    best_k = k;
+                    best_f1 = fj;
+                    best_f2 = fk;
+                }
             }
-            break;
         }
-        if (freq1 == 0.0 || freq2 == 0.0) continue;
+        if (best_j < 0 || best_k < 0 || best_f1 == 0.0 || best_f2 == 0.0) continue;
+        ref1[i] = best_j;
+        ref2[i] = best_k;
+        double I = -CLIGHT * (data->L[best_j] / best_f1 - data->L[best_k] / best_f2) /
+                   (1.0 - SQR(best_f1 / best_f2));
 
         for (int j = 0; j < NFREQ + NEXOBS; j++) {
             double freq = sat2freq(data->sat, data->code[j], navigation);
             if (data->P[j] == 0.0 || data->L[j] == 0.0 || freq == 0.0) continue;
-            multipath[j][i] = data->P[j] - CLIGHT * data->L[j] / freq - 2.0 * SQR(freq1 / freq) * I;
+            multipath[j][i] = data->P[j] - CLIGHT * data->L[j] / freq - 2.0 * SQR(best_f1 / freq) * I;
         }
         int per = i * 100 / observation.n;
         if (per != per_) {
@@ -1318,7 +1331,6 @@ void Plot::updateMp()
             per_ = per;
             qApp->processEvents();
         }
-
     }
     for (int sat = 1; sat <= MAXSAT; sat++) {
         for (int j = 0; j < NFREQ + NEXOBS; j++) {
@@ -1327,8 +1339,9 @@ void Plot::updateMp()
             for (int i = 0, n = 0; i < observation.n; i++) {
                 obsd_t *data = observation.data + i;
                 if (data->sat != sat) continue;
-                if ((data->LLI[j] & 1) || (data->LLI[0] & 1) || (data->LLI[1] & 1)||
-                    fabs(multipath[j][i] - B) > 5.0) {
+                bool ref_slip = (ref1[i] >= 0 && (data->LLI[ref1[i]] & 1)) ||
+                                (ref2[i] >= 0 && (data->LLI[ref2[i]] & 1));
+                if ((data->LLI[j] & 1) || ref_slip || fabs(multipath[j][i] - B) > 5.0) {
                     for (int k = m; k < i; k++) {
                         if (observation.data[k].sat == sat && multipath[j][k] != 0.0) multipath[j][k] -= B;
                     }

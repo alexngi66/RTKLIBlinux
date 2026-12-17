@@ -203,6 +203,7 @@ Plot::Plot(QWidget *parent) : QMainWindow(parent), ui(new Ui::Plot)
     if (NFREQ >= 3) ui->cBFrequencyType->addItem(QStringLiteral("L5/E5a/B2a"));
     if (NFREQ >= 4) ui->cBFrequencyType->addItem(QStringLiteral("L6/E6/B3"));
     if (NFREQ >= 5) ui->cBFrequencyType->addItem(QStringLiteral("E5a+b/B2a+b"));
+    if (NFREQ >= 6) ui->cBFrequencyType->addItem(QStringLiteral("B1C"));
     ui->cBFrequencyType->setCurrentIndex(0);
 
     tleData.n = tleData.nmax = 0;
@@ -654,8 +655,7 @@ void Plot::dropEvent(QDropEvent *event)
         if ((ext == "jpg") || (ext == "jpeg")) {
             if (plotType == PLOT_TRK)
                 readMapData(file);
-            else if (plotType == PLOT_SKY || plotType == PLOT_SSKY || plotType == PLOT_MPS ||
-                     plotType == PLOT_IONOS)
+            else if (isSkyPlotType(plotType))
                 readSkyData(file);
         } else if (isObservation(files.at(0))) {
             readObservation(files);
@@ -2324,15 +2324,16 @@ void Plot::updateEnable()
                             plotType == PLOT_SOLV || plotType == PLOT_SOLA ||
                             plotType == PLOT_NSAT);
     ui->cBObservationType->setVisible(plotType == PLOT_OBS || plotType == PLOT_SKY);
-    ui->cBObservationTypeSNR->setVisible(plotType == PLOT_SNR || plotType == PLOT_SNRE || plotType == PLOT_MPS);
+    ui->cBObservationTypeSNR->setVisible(plotType == PLOT_SNR || plotType == PLOT_SNRE ||
+                                        plotType == PLOT_MPS || plotType == PLOT_MPH);
 
-    ui->cBFrequencyType->setVisible(plotType == PLOT_SSKY || plotType == PLOT_RES || plotType == PLOT_RESE);
+    ui->cBFrequencyType->setVisible(plotType == PLOT_SSKY || plotType == PLOT_RSKY ||
+                                    plotType == PLOT_RSH || plotType == PLOT_RES || plotType == PLOT_RESE);
     ui->cBDopType->setVisible(plotType == PLOT_DOP || plotType == PLOT_SDOP);
     ui->cBSatelliteList->setVisible(plotType == PLOT_RES || plotType == PLOT_RESE || plotType >= PLOT_OBS ||
-                                    plotType == PLOT_SSKY || plotType == PLOT_SKY ||
+                                    isSkyPlotType(plotType) ||
                                     plotType == PLOT_SDOP || plotType == PLOT_DOP ||
-                                    plotType == PLOT_SNR || plotType == PLOT_SNRE ||
-                                    plotType == PLOT_MPS || plotType == PLOT_IONOS);
+                                    plotType == PLOT_SNR || plotType == PLOT_SNRE);
     ui->cBQFlag->setEnabled(data);
     ui->cBObservationType->setEnabled(data && !simulatedObservation);
     ui->cBObservationTypeSNR->setEnabled(data && !simulatedObservation);
@@ -2407,7 +2408,7 @@ void Plot::updateEnable()
     // show dialog actions
     ui->menuShowTrack->setEnabled(data);
     ui->btnShowTrack->setVisible(ui->menuShowTrack->isEnabled());
-    ui->btnShowSkyplot->setVisible(plotType == PLOT_SKY || plotType == PLOT_SSKY || plotType == PLOT_MPS || plotType == PLOT_IONOS);
+    ui->btnShowSkyplot->setVisible(isSkyPlotType(plotType));
     ui->menuShowSkyplot->setEnabled(ui->btnShowSkyplot->isVisible());
     ui->btnShowMap->setVisible(plotType == PLOT_TRK);
     ui->btnShowMap->setEnabled(!ui->btnSolution12->isChecked());
@@ -2422,8 +2423,7 @@ void Plot::updateEnable()
 
     // show actions
     ui->btnShowImage->setVisible((plotType == PLOT_TRK && !mapImageOriginal.isNull()) ||
-                                 ((plotType == PLOT_SKY || plotType == PLOT_SSKY || plotType == PLOT_MPS || plotType == PLOT_IONOS)
-                                                                                          && !skyImageOriginal.isNull()));
+                                 (isSkyPlotType(plotType) && !skyImageOriginal.isNull()));
     ui->menuShowImage->setEnabled(ui->btnShowImage->isVisible());
     ui->btnShowGrid->setVisible(plotType == PLOT_TRK);
     ui->menuShowGrid->setEnabled(ui->btnShowGrid->isVisible());
